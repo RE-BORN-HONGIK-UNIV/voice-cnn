@@ -1,0 +1,21 @@
+# Claude Code 관련 파일
+.claude/
+.agents/
+skills-lock.json
+CLAUDE.md
+
+# 파이썬
+.venv/
+__pycache__/
+.ipynb_checkpoints/
+.env
+
+# 데이터·결과물 (크기가 커서 깃에 올리지 않음)
+data/
+outputs/
+*.wav
+*.pth
+
+# 스킬 설정과 계획 파일 (클로드 관련이라 깃에서 제외)
+docs/agents/
+.scratch/
