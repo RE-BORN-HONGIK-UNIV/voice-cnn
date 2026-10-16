@@ -45,16 +45,18 @@ def real_rows():
     for wav in sorted(REAL_DIR.glob("*/*.wav")):
         r = info.loc[key(wav.stem)] if key(wav.stem) in info.index else None
         origin = "youtube" if r is not None and pd.notna(r["video_url"]) else wav.stem.split("_")[0]
-        phone = origin == "counsel"
+        # 다시 듣기 결과 Korean·kaggle은 전부 합성 음성이었다(2026-10-17)
+        reason = {"counsel": "전화 음질", "Korean": "합성 음성", "kaggle": "합성 음성"}.get(origin, "")
         rows.append({
             "path": str(wav), "label": wav.parent.name, "kind": wav.parent.name,
             "source": "real", "origin": origin,
-            "speaker": r["speaker_id"] if r is not None else "",
+            # 엑셀에 없는 파일(friend 등)은 출처 하나가 화자 한 명이다
+            "speaker": r["speaker_id"] if r is not None else origin,
             "video": video_id(r["video_url"]) if r is not None else "",
             "sentence": "",
             "memo": r["memo"] if r is not None and pd.notna(r["memo"]) else "",
             "qc": "", "qc_note": "다시 듣기 전" if r is not None else "엑셀에 없음",
-            "exclude": phone, "exclude_reason": "전화 음질" if phone else "",
+            "exclude": bool(reason), "exclude_reason": reason,
         })
     return rows
 
