@@ -36,8 +36,9 @@ def pick_clips():
     df = df[~df["exclude"]]
 
     real, syn = df[df["source"] == "real"], df[df["source"] == "synthetic"]
-    # 다시 듣기에서 빼거나 연장이 들린 실제 정상·떨림·에너지 클립은 '아님'에서 뺀다
-    bad = relisten.loc[(relisten["exclude"] == "O") | (relisten["prolongation_too"] == "O"), "file"]
+    # 다시 듣기에서 빼거나 연장·배경음·효과음이 들린 실제 정상·떨림·에너지 클립은 '아님'에서 뺀다(12번 티켓)
+    noisy = relisten["note"].isin(["배경음", "효과음"])
+    bad = relisten.loc[(relisten["exclude"] == "O") | (relisten["prolongation_too"] == "O") | noisy, "file"]
     negatives = real[(real["label"] != "prolongation") & ~real["file"].isin(bad)]
     syn = syn[syn["kind"].isin(["normal_energy", "slow_normal", "prolongation"]) & ~syn["qc"].isin(["hold", "exclude"])]
 
