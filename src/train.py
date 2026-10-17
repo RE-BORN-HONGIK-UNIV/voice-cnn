@@ -112,6 +112,8 @@ def main(label):
         "real_val_pr_auc": average_precision_score(real["y"], real["p"]),
         "real_val_roc_auc": roc_auc_score(real["y"], real["p"]),
         "syn_val_pr_auc": average_precision_score(syn["y"], syn["p"]),
+        # 출처 지름길 점검: 유튜브 '아님' 클립 확률이 높으면 "유튜브 = 있음"을 배운 것(19번 티켓)
+        "real_val_youtube_neg_median": float(real.loc[(real["origin"] == "youtube") & (real["y"] == 0), "p"].median()),
         "threshold": threshold,
     }
     print(json.dumps(result, ensure_ascii=False, indent=2))

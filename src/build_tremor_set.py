@@ -1,9 +1,12 @@
 """떨림 모델의 학습 재료를 골라 3초 조각으로 자르고 로그-멜 배열로 바꿔 data/tremor_v1.npz와 조각 목록 CSV로 저장한다.
 재료는 14번, 손질은 15번 티켓을 따른다. 떨림 클립은 구간 표시 없이 모든 조각을 떨림으로 본다.
 자르기·저장 방식은 build_prolongation_set.py와 같다.
+--codec을 붙이면 유튜브가 아닌 공부용 클립의 압축 흉내 판을 더한다(19번 티켓).
 """
 import json
+import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import numpy as np
@@ -16,6 +19,7 @@ from make_split import group_of
 ROOT = Path(__file__).resolve().parent.parent
 CFG = json.loads((ROOT / "configs" / "tremor.json").read_text(encoding="utf-8"))
 OUT = ROOT / "data" / "tremor_v1"
+CODEC = "--codec" in sys.argv
 SYN_KINDS = ["tremor_v1", "normal_energy", "slow_normal", "prolongation", "world_resynth_normal"]
 
 
@@ -44,16 +48,29 @@ def pick_clips():
     return clips.reset_index(drop=True)
 
 
+def load_compressed(path):
+    """유튜브처럼 22.05kHz·AAC 64kbps로 압축했다 푼 소리를 손질해 읽는다."""
+    with tempfile.TemporaryDirectory() as d:
+        m4a, wav = Path(d) / "c.m4a", Path(d) / "c.wav"
+        run = lambda *a: subprocess.run(["ffmpeg", "-y", "-loglevel", "error", *a], check=True)
+        run("-i", path, "-ar", "22050", "-c:a", "aac", "-b:a", "64k", str(m4a))
+        run("-i", str(m4a), str(wav))
+        return audio_prep.load(str(wav), CFG)
+
+
 def main():
     """클립을 골라 조각마다 로그-멜을 만들고, 배열과 조각 목록을 저장한 뒤 개수를 출력한다."""
     clips = pick_clips()
     rows, mels = [], []
     for i, row in clips.iterrows():
-        y = audio_prep.load(row["path"], CFG)
-        hop = TRAIN_HOP if row["slot"] == "train" else CFG["judge_hop_sec"]
-        for s in audio_prep.starts(y, CFG, hop):
-            mels.append(audio_prep.logmel(y, s, CFG).astype(np.float16))
-            rows.append({"clip": i, "start_sec": s})
+        train = row["slot"] == "train"
+        versions = [(0, audio_prep.load(row["path"], CFG))]
+        if CODEC and train and row["origin"] != "youtube":
+            versions.append((1, load_compressed(row["path"])))
+        for codec, y in versions:
+            for s in audio_prep.starts(y, CFG, TRAIN_HOP if train else CFG["judge_hop_sec"]):
+                mels.append(audio_prep.logmel(y, s, CFG).astype(np.float16))
+                rows.append({"clip": i, "start_sec": s, "codec": codec})
         if i % 200 == 0:
             print(f"{i}/{len(clips)}", file=sys.stderr)
 
