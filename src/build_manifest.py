@@ -19,6 +19,7 @@ SYN_LABEL = {
     "slow_normal": "normal",
     "prolongation": "prolongation",
     "tremor_v1": "tremor",
+    "world_resynth_normal": "normal",  # 떨림 모델의 WORLD 지름길 끊기용
     "energy_fade_in": "energy",
     "energy_fade_out": "energy",
 }
