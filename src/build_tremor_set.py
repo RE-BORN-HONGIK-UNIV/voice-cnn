@@ -1,7 +1,6 @@
 """떨림 모델의 학습 재료를 골라 3초 조각으로 자르고 로그-멜 배열로 바꿔 data/tremor_v1.npz와 조각 목록 CSV로 저장한다.
 재료는 14번, 손질은 15번 티켓을 따른다. 떨림 클립은 구간 표시 없이 모든 조각을 떨림으로 본다.
-자르기·저장 방식은 build_prolongation_set.py와 같다.
---codec을 붙이면 유튜브가 아닌 공부용 클립의 압축 흉내 판을 더한다(19번 티켓).
+--codec을 붙이면 유튜브가 아닌 공부용 클립의 압축 흉내 판을 더한다(19번 티켓). 자르기·저장(build)은 에너지 재료도 같이 쓴다.
 """
 import json
 import subprocess
@@ -23,17 +22,21 @@ CODEC = "--codec" in sys.argv
 SYN_KINDS = ["tremor_v1", "normal_energy", "slow_normal", "prolongation", "world_resynth_normal"]
 
 
-def pick_clips():
-    """14번 티켓 규칙대로 떨림 모델에 쓸 클립을 골라 자리(slot)와 정답(y)을 붙인다."""
+def table():
+    """목록 표에 파일 이름·묶음·자리를 붙이고 뺄 파일을 거른 표와 다시 듣기 표를 돌려준다."""
     df = pd.read_csv(ROOT / "data" / "manifest.csv")
     split = pd.read_csv(ROOT / "splits" / "split_v1.csv")
     relisten = pd.read_csv(ROOT / "labels" / "relisten.csv", encoding="utf-8-sig")
-    marks = pd.read_csv(ROOT / "labels" / "prolongation_marks.csv", encoding="utf-8-sig")
     df["file"] = df["path"].map(rel)
     df["group"] = df.apply(group_of, axis=1)
     df["slot"] = df["group"].map(dict(zip(split["group"], split["slot"])))
-    df = df[~df["exclude"]]
+    return df[~df["exclude"]], relisten
 
+
+def pick_clips():
+    """14번 티켓 규칙대로 떨림 모델에 쓸 클립을 골라 자리(slot)와 정답(y)을 붙인다."""
+    df, relisten = table()
+    marks = pd.read_csv(ROOT / "labels" / "prolongation_marks.csv", encoding="utf-8-sig")
     real, syn = df[df["source"] == "real"], df[df["source"] == "synthetic"]
     # 뺄 파일과 배경음·효과음 클립은 양쪽 모두에서 뺀다. '연장도 있음'은 떨림 모델에서는 그대로 쓴다.
     noisy = relisten["note"].isin(["배경음", "효과음"])
@@ -50,39 +53,41 @@ def pick_clips():
     return clips.reset_index(drop=True)
 
 
-def load_compressed(path):
+def load_compressed(path, cfg):
     """유튜브처럼 22.05kHz·AAC 64kbps로 압축했다 푼 소리를 손질해 읽는다."""
     with tempfile.TemporaryDirectory() as d:
         m4a, wav = Path(d) / "c.m4a", Path(d) / "c.wav"
         run = lambda *a: subprocess.run(["ffmpeg", "-y", "-loglevel", "error", *a], check=True)
         run("-i", path, "-ar", "22050", "-c:a", "aac", "-b:a", "64k", str(m4a))
         run("-i", str(m4a), str(wav))
-        return audio_prep.load(str(wav), CFG)
+        return audio_prep.load(str(wav), cfg)
 
 
-def main():
-    """클립을 골라 조각마다 로그-멜을 만들고, 배열과 조각 목록을 저장한 뒤 개수를 출력한다."""
-    clips = pick_clips()
+def build(clips, cfg, out, codec):
+    """클립마다 조각 로그-멜을 만들고, 배열과 조각 목록을 저장한 뒤 개수를 출력한다. 음량을 잴 수 없는 조각은 건너뛴다."""
     rows, mels = [], []
     for i, row in clips.iterrows():
         train = row["slot"] == "train"
-        versions = [(0, audio_prep.load(row["path"], CFG))]
-        if CODEC and train and row["origin"] != "youtube":
-            versions.append((1, load_compressed(row["path"])))
-        for codec, y in versions:
-            for s in audio_prep.starts(y, CFG, TRAIN_HOP if train else CFG["judge_hop_sec"]):
-                mels.append(audio_prep.logmel(y, s, CFG).astype(np.float16))
-                rows.append({"clip": i, "start_sec": s, "codec": codec})
+        versions = [(0, audio_prep.load(row["path"], cfg))]
+        if codec and train and row["origin"] != "youtube":
+            versions.append((1, load_compressed(row["path"], cfg)))
+        for c, y in versions:
+            for s in audio_prep.starts(y, cfg, TRAIN_HOP if train else cfg["judge_hop_sec"]):
+                mel = audio_prep.logmel(y, s, cfg)
+                if mel is not None:
+                    mels.append(mel.astype(np.float16))
+                    rows.append({"clip": i, "start_sec": s, "codec": c})
         if i % 200 == 0:
             print(f"{i}/{len(clips)}", file=sys.stderr)
 
     keep = ["file", "source", "origin", "kind", "label", "sentence", "group", "slot", "y"]
     windows = pd.DataFrame(rows).join(clips[keep], on="clip")
-    np.savez_compressed(OUT.with_suffix(".npz"), X=np.stack(mels), y=windows["y"].to_numpy(np.int8))
-    windows.to_csv(OUT.with_name(OUT.name + "_windows.csv"), index=False, encoding="utf-8-sig")
+    np.savez_compressed(out.with_suffix(".npz"), X=np.stack(mels), y=windows["y"].to_numpy(np.int8))
+    windows.to_csv(out.with_name(out.name + "_windows.csv"), index=False, encoding="utf-8-sig")
     print("클립 수\n", pd.crosstab([clips["source"], clips["label"], clips["y"]], clips["slot"]))
     print("조각 수\n", pd.crosstab([windows["source"], windows["y"], windows["codec"]], windows["slot"]))
+    print("조각이 하나도 없는 클립:", len(clips) - windows["clip"].nunique())
 
 
 if __name__ == "__main__":
-    main()
+    build(pick_clips(), CFG, OUT, CODEC)
