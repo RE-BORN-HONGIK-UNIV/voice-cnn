@@ -8,9 +8,9 @@ energy/en_06.wav,4.3,,,
 energy/en_07.wav,3.2,,,
 energy/en_08.wav,5,,O,
 energy/en_09.wav,5,,,
-energy/en_10.wav,5,,,
+energy/en_10.wav,5,,,fade-in
 energy/en_11.wav,5,,,
-energy/en_12.wav,4.5,,,
+energy/en_12.wav,4.5,,,배경음
 energy/en_13.wav,5,,,
 energy/en_14.wav,5,,,
 energy/en_15.wav,4.8,,,배경음
@@ -18,16 +18,16 @@ energy/en_16.wav,2.9,,,효과음
 energy/en_17.wav,5,,,효과음
 energy/en_18.wav,1.9,,,배경음
 energy/en_19.wav,3.5,,,효과음
-energy/en_20.wav,5,,,
+energy/en_20.wav,5,,,배경음
 energy/en_21.wav,5,,,효과음
 energy/en_22.wav,2,,,효과음
 energy/en_23.wav,2.9,,,
-energy/en_24.wav,4.6,,O,
+energy/en_24.wav,4.6,,O,배경음
 energy/en_25.wav,5,,,효과음
 energy/en_26.wav,5,,O,
 energy/en_27.wav,5,,,배경음
 energy/en_28.wav,4.7,,,배경음
-energy/en_29.wav,5,,,
+energy/en_29.wav,5,,,떨림도 있음
 energy/en_30.wav,8,,,
 energy/en_31.wav,6,,,
 energy/en_32.wav,5,,,
@@ -38,7 +38,7 @@ energy/en_36.wav,5,,,
 energy/en_37.wav,10,,,
 energy/en_38.wav,15,,,
 energy/en_39.wav,20,,,
-energy/en_40.wav,7,,,
+energy/en_40.wav,7,,,떨림 애매
 tremor/tr_01.wav,5,,,
 tremor/tr_02.wav,5,,,
 tremor/tr_03.wav,5,,,

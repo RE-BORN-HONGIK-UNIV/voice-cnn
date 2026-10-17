@@ -38,7 +38,9 @@ def pick_clips():
     # 뺄 파일과 배경음·효과음 클립은 양쪽 모두에서 뺀다. '연장도 있음'은 떨림 모델에서는 그대로 쓴다.
     noisy = relisten["note"].isin(["배경음", "효과음"])
     bad = set(relisten.loc[(relisten["exclude"] == "O") | noisy, "file"])
-    bad |= set(marks.loc[marks["note"].fillna("").str.contains("떨림"), "file"])  # 떨림도 들리는 연장 클립
+    # 떨림도 들리거나 애매한 연장·에너지 클립(19번 티켓)
+    bad |= set(marks.loc[marks["note"].fillna("").str.contains("떨림"), "file"])
+    bad |= set(relisten.loc[relisten["note"].fillna("").str.contains("떨림"), "file"])
     real = real[~real["file"].isin(bad)]
     syn = syn[syn["kind"].isin(SYN_KINDS) & ~syn["qc"].isin(["hold", "exclude"])]
 
@@ -79,7 +81,7 @@ def main():
     np.savez_compressed(OUT.with_suffix(".npz"), X=np.stack(mels), y=windows["y"].to_numpy(np.int8))
     windows.to_csv(OUT.with_name(OUT.name + "_windows.csv"), index=False, encoding="utf-8-sig")
     print("클립 수\n", pd.crosstab([clips["source"], clips["label"], clips["y"]], clips["slot"]))
-    print("조각 수\n", pd.crosstab([windows["source"], windows["y"]], windows["slot"]))
+    print("조각 수\n", pd.crosstab([windows["source"], windows["y"], windows["codec"]], windows["slot"]))
 
 
 if __name__ == "__main__":
