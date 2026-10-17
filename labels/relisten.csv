@@ -12,7 +12,7 @@ energy/en_10.wav,5,,,fade-in
 energy/en_11.wav,5,,,
 energy/en_12.wav,4.5,,,배경음
 energy/en_13.wav,5,,,
-energy/en_14.wav,5,,,
+energy/en_14.wav,5,,,작아짐 없음
 energy/en_15.wav,4.8,,,배경음
 energy/en_16.wav,2.9,,,효과음
 energy/en_17.wav,5,,,효과음
@@ -27,7 +27,7 @@ energy/en_25.wav,5,,,효과음
 energy/en_26.wav,5,,O,
 energy/en_27.wav,5,,,배경음
 energy/en_28.wav,4.7,,,배경음
-energy/en_29.wav,5,,,떨림도 있음
+energy/en_29.wav,5,,,"떨림도 있음,에너지들쑥날쑥"
 energy/en_30.wav,8,,,
 energy/en_31.wav,6,,,
 energy/en_32.wav,5,,,
@@ -261,3 +261,7 @@ normal/kaggle_4-29.wav,3.39,,,
 normal/kaggle_4-9.wav,5.062,,,
 normal/weather_report_01_7s_000.wav,5,,,
 normal/weather_report_02_35s_000.wav,5,,,
+prolongation/pr_02.wav,5,,,
+prolongation/pr_04.wav,5,,,
+prolongation/pr_05.wav,5,,,
+prolongation/pr_28.wav,5,,,작아짐도 있음
