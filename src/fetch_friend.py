@@ -89,7 +89,7 @@ def build_manifest():
             "device": "iphone" if "iPhone" in ua else "android" if "Android" in ua else "other",
             "agc": (meta.get("mic") or {}).get("autoGainControl"),
             "duration_sec": round(dur, 2), "script_set": meta.get("script_set"),
-            "script": meta.get("script"), "path": str(wav.relative_to(ROOT)),
+            "script": meta.get("script"), "stretch": meta.get("stretch"), "path": str(wav.relative_to(ROOT)),
         })
     df = pd.DataFrame(rows)
     full = df.groupby(["sid", "attempt"])["kind"].transform("nunique") == 4
