@@ -1,0 +1,184 @@
+<!doctype html>
+<!-- 지인 녹음 확인 화면: 그림 위에서 연장 구간을 끌어 고치고, 소리로 경계를 확인한 뒤 저장한다. -->
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>지인 녹음 확인</title>
+<style>
+  body { font-family: "Malgun Gothic", sans-serif; margin: 16px; background: #fafafa; color: #222; }
+  .top { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+  .rule { background: #fff7e0; border: 1px solid #f0d890; padding: 8px 12px; margin: 10px 0; font-size: 14px; }
+  h2 { margin: 6px 0; font-size: 20px; }
+  .hint b { color: #d33; font-size: 22px; }
+  #wrap { position: relative; width: 100%; user-select: none; cursor: crosshair; margin-top: 8px; }
+  #img { width: 100%; height: 300px; display: block; }
+  #guess { position: absolute; top: 0; bottom: 0; border: 2px dashed #fff; pointer-events: none; }
+  #sel { position: absolute; top: 0; bottom: 0; background: rgba(255,165,0,.28); border-left: 2px solid orange; border-right: 2px solid orange; pointer-events: none; }
+  #head { position: absolute; top: 0; bottom: 0; width: 2px; background: #0f0; pointer-events: none; }
+  #ticks { position: relative; height: 18px; font-size: 11px; color: #666; }
+  #ticks span { position: absolute; transform: translateX(-50%); }
+  button { font-size: 15px; padding: 7px 12px; margin: 4px 4px 0 0; cursor: pointer; }
+  .ok { background: #d9f2d9; } .no { background: #f8d7d7; }
+  .times { font-size: 18px; margin-top: 8px; }
+  #note { width: 420px; font-size: 15px; padding: 5px; }
+  #msg { font-weight: bold; }
+  .keys { color: #666; font-size: 13px; margin-top: 10px; line-height: 1.6; }
+  #list { display: flex; flex-wrap: wrap; gap: 3px; margin-top: 14px; }
+  #list a { width: 34px; text-align: center; font-size: 11px; padding: 3px 0; border-radius: 3px; background: #ddd; cursor: pointer; }
+  #list a.done { background: #9d9; } #list a.ex { background: #e99; } #list a.cur { outline: 2px solid #333; }
+</style>
+</head>
+<body>
+<div class="top">
+  <label><input type="radio" name="mode" value="prolong" checked> 연장 구간 (120)</label>
+  <label><input type="radio" name="mode" value="check"> 자동 점검에 걸린 것</label>
+  <label><input type="checkbox" id="todo"> 아직 안 한 것만</label>
+  <span id="count"></span>
+</div>
+<div class="rule" id="rule"></div>
+<h2 id="title"></h2>
+<div class="hint" id="hint"></div>
+<div id="wrap"><img id="img"><div id="guess"></div><div id="sel"></div><div id="head"></div></div>
+<div id="ticks"></div>
+<div class="times" id="times"></div>
+<div>
+  <button onclick="play(0, D)">▶ 전체 (Space)</button>
+  <button onclick="play(s, e)">▶ 구간만 (S)</button>
+  <button onclick="play(Math.max(0, s - .3), Math.min(D, e + .3))">▶ 앞뒤 0.3초 붙여 (A)</button>
+  <button onclick="play(Math.max(0, s - .6), s + .15)">▶ 시작 경계 (Q)</button>
+  <button onclick="play(e - .15, Math.min(D, e + .6))">▶ 끝 경계 (W)</button>
+</div>
+<div>
+  <button class="ok" onclick="decide('O')">✓ 맞음, 다음 (Enter)</button>
+  <button class="no" onclick="decide('X')">✗ 제외 (X)</button>
+  <input id="note" placeholder="메모 (제외 이유: 연장 안 들림 / 안 작아짐 / 잡음 / 대본 다름 ...)">
+  <span id="msg"></span>
+</div>
+<div class="keys">
+  그림 위를 끌면 구간을 새로 잡는다 · <b>[ ]</b> 시작 ±0.02초 · <b>; '</b> 끝 ±0.02초 (Shift = 0.1초) · <b>← →</b> 이전·다음
+</div>
+<div id="list"></div>
+
+<script>
+const RULES = {
+  prolong: "표시 기준: <b>시작</b> = 늘인 글자(빨간 글자)의 소리가 시작되는 곳, <b>끝</b> = 다음 글자로 넘어가기 직전. " +
+           "흰 점선은 컴퓨터 추정(힌트), 주황이 내 표시. 끈 소리가 안 들리거나 대본과 다르게 읽었으면 제외.",
+  check: "판정 기준: fade는 뒤로 갈수록 작아지면 통과, 끝까지 비슷하거나 커지면 제외. " +
+         "잡음은 말이 또렷하게 들리면 통과, 말을 알아듣기 힘들 만큼 시끄러우면 제외."
+};
+let all = [], view = [], k = 0, s = 0, e = 0, D = 1, audio = new Audio(), stopAt = null, saving = false;
+const $ = id => document.getElementById(id);
+const mode = () => document.querySelector("input[name=mode]:checked").value;
+const spanMode = it => mode() === "prolong" && it.prolong;  // 구간 표시는 연장 화면에서만
+const done = it => it.exclude === "O" || (spanMode(it) ? it.checked === "O" : it.note.startsWith("통과"));
+const inMode = it => (mode() === "prolong" ? it.prolong : !!it.check);
+
+async function load() {
+  all = await (await fetch("/data")).json();
+  refresh(true);
+}
+
+function refresh(resetPos) {
+  const m = mode();
+  view = all.filter(inMode);
+  if ($("todo").checked) view = view.filter(it => !done(it));
+  if (resetPos) k = Math.max(0, view.findIndex(it => !done(it)));
+  k = Math.min(k, view.length - 1);
+  $("rule").innerHTML = RULES[m];
+  const all_m = all.filter(inMode);
+  $("count").textContent = `끝낸 것 ${all_m.filter(done).length} / ${all_m.length}`;
+  $("list").innerHTML = view.map((it, i) =>
+    `<a class="${it.exclude === "O" ? "ex" : done(it) ? "done" : ""} ${i === k ? "cur" : ""}" onclick="go(${i})">${it.no}</a>`).join("");
+  if (view.length) show();
+}
+
+function show() {
+  const it = view[k];
+  D = it.duration;
+  $("title").textContent = `#${it.no}  ${it.kind}  (${it.split})` +
+    (it.check ? `  · 자동 점검: ${it.check}` : "") + (it.fade_delta_db ? `  · 앞뒤 음량 차이 ${it.fade_delta_db}dB` : "");
+  $("hint").innerHTML = it.stretch ? it.script.replace(it.stretch, `<b>${it.stretch}</b>`) : it.script;
+  $("img").src = `/img/${it.no}`;
+  audio.src = `/audio/${it.no}`;
+  s = parseFloat(it.start) || 0; e = parseFloat(it.end) || 0;
+  const showSpan = spanMode(it);
+  $("guess").style.display = $("sel").style.display = showSpan ? "block" : "none";
+  if (showSpan) { $("guess").dataset.s = s; $("guess").dataset.e = e; place($("guess"), s, e); }
+  $("note").value = it.note; $("msg").textContent = done(it) ? (it.exclude === "O" ? "제외됨" : "확인됨") : "";
+  $("ticks").innerHTML = Array.from({length: Math.floor(D * 2) + 1}, (_, i) =>
+    `<span style="left:${(i / 2) / D * 100}%">${(i / 2).toFixed(1)}</span>`).join("");
+  draw();
+}
+
+const place = (el, a, b) => { el.style.left = a / D * 100 + "%"; el.style.width = Math.max(0, b - a) / D * 100 + "%"; };
+function draw() {
+  place($("sel"), s, e);
+  $("times").textContent = spanMode(view[k]) ?`구간 ${s.toFixed(2)}초 ~ ${e.toFixed(2)}초  (길이 ${(e - s).toFixed(2)}초)` : "";
+}
+
+function play(a, b) {
+  audio.currentTime = Math.max(0, a); stopAt = b; audio.play();
+}
+function tick() {
+  if (stopAt !== null && audio.currentTime >= stopAt) { audio.pause(); stopAt = null; }
+  $("head").style.left = audio.currentTime / D * 100 + "%";
+  requestAnimationFrame(tick);
+}
+
+const xToT = ev => {
+  const r = $("wrap").getBoundingClientRect();
+  return Math.min(D, Math.max(0, (ev.clientX - r.left) / r.width * D));
+};
+let dragFrom = null;
+$("wrap").onmousedown = ev => { if (spanMode(view[k])) { dragFrom = xToT(ev); s = e = dragFrom; draw(); } };
+window.onmousemove = ev => { if (dragFrom !== null) { const t = xToT(ev); s = Math.min(dragFrom, t); e = Math.max(dragFrom, t); draw(); } };
+window.onmouseup = () => { dragFrom = null; };
+
+async function decide(v) {
+  if (saving) return;
+  const it = view[k], span = spanMode(it);
+  let note = $("note").value.trim();
+  if (span && v === "O" && !(e - s >= 0.1)) { $("msg").textContent = "구간을 먼저 잡아 주세요"; return; }
+  if (v === "X" && !note) { $("msg").textContent = "제외 이유를 메모에 적어 주세요"; return; }
+  if (!span && v === "O" && !note.startsWith("통과")) note = note ? `통과 ${note}` : "통과";
+  const body = {no: it.no, note, exclude: v === "X" ? "O" : ""};
+  if (span) Object.assign(body, {start: s, end: Math.max(e, s + .01), checked: v});
+  saving = true;
+  const r = await fetch("/save", {method: "POST", body: JSON.stringify(body)});
+  saving = false;
+  if (!r.ok) { $("msg").textContent = "저장 실패: " + await r.text(); return; }
+  Object.assign(it, body);
+  if (span) Object.assign(it, {start: body.start.toFixed(2), end: body.end.toFixed(2)});
+  if (k < view.length - 1) k++;
+  refresh(false);
+}
+
+function go(i) { k = i; refresh(false); }
+
+window.onkeydown = ev => {
+  if (ev.target.id === "note" && ev.key !== "Enter") return;
+  const step = ev.shiftKey ? 0.1 : 0.02, it = view[k];
+  const keys = {
+    " ": () => (audio.paused ? play(0, D) : audio.pause()),
+    s: () => play(s, e), a: () => play(Math.max(0, s - .3), Math.min(D, e + .3)),
+    q: () => play(Math.max(0, s - .6), s + .15), w: () => play(e - .15, Math.min(D, e + .6)),
+    Enter: () => decide("O"), x: () => decide("X"),
+    ArrowLeft: () => go(Math.max(0, k - 1)), ArrowRight: () => go(Math.min(view.length - 1, k + 1)),
+    "[": () => { s = Math.max(0, s - step); }, "]": () => { s = Math.min(e - .05, s + step); },
+    ";": () => { e = Math.max(s + .05, e - step); }, "'": () => { e = Math.min(D, e + step); },
+    "{": () => { s = Math.max(0, s - step); }, "}": () => { s = Math.min(e - .05, s + step); },
+    ":": () => { e = Math.max(s + .05, e - step); }, '"': () => { e = Math.min(D, e + step); },
+  };
+  const f = keys[ev.key] || keys[ev.key.toLowerCase()];
+  if (!f) return;
+  ev.preventDefault();
+  if ("[]{};:'\"".includes(ev.key) && !spanMode(it)) return;
+  f(); draw();
+};
+
+document.querySelectorAll("input[name=mode]").forEach(r => r.onchange = () => refresh(true));
+$("todo").onchange = () => refresh(true);
+load(); tick();
+</script>
+</body>
+</html>

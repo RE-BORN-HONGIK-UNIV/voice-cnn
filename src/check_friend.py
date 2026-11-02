@@ -1,6 +1,6 @@
-"""지인 녹음을 사람이 확인하기 쉽게 자동 점검값과 그림을 만든다(소리 없이 눈으로 1차 확인용).
+"""지인 녹음의 자동 점검값과 그림을 만들어 직접 확인할 거리를 줄인다(소리 없이 눈으로 1차 확인 가능).
 labels/friend_review.csv(240개 전부: 잡음·잘림·fade 음량 차이, 제외 칸)와 labels/friend_prolong_marks.csv(연장 구간 추정값, 고쳐 쓰는 칸)를 만들고,
-outputs/friend_check/에 연장·fade 그림 묶음을 저장한다. 사람이 고친 표는 덮어쓰지 않는다.
+outputs/friend_check/에 연장·fade 그림 묶음을 저장한다. 손으로 고친 표는 덮어쓰지 않는다.
 """
 import librosa
 import matplotlib
