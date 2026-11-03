@@ -99,7 +99,11 @@ function show() {
     (it.check ? `  · 자동 점검: ${it.check}` : "") + (it.fade_delta_db ? `  · 앞뒤 음량 차이 ${it.fade_delta_db}dB` : "");
   $("hint").innerHTML = it.stretch ? it.script.replace(it.stretch, `<b>${it.stretch}</b>`) : it.script;
   $("img").src = `/img/${it.no}`;
-  audio.src = `/audio/${it.no}`;
+  // 서버가 Range 요청을 안 받아서 바로 연결하면 크롬이 재생 위치를 못 옮긴다 → 통째로 받아 메모리에서 튼다
+  fetch(`/audio/${it.no}`).then(r => r.blob()).then(b => {
+    if (view[k] !== it) return;  // 그사이 다음 녹음으로 넘어갔으면 버린다
+    URL.revokeObjectURL(audio.src); audio.src = URL.createObjectURL(b);
+  });
   s = parseFloat(it.start) || 0; e = parseFloat(it.end) || 0;
   const showSpan = spanMode(it);
   $("guess").style.display = $("sel").style.display = showSpan ? "block" : "none";
@@ -129,10 +133,12 @@ const xToT = ev => {
   const r = $("wrap").getBoundingClientRect();
   return Math.min(D, Math.max(0, (ev.clientX - r.left) / r.width * D));
 };
-let dragFrom = null;
-$("wrap").onmousedown = ev => { if (spanMode(view[k])) { dragFrom = xToT(ev); s = e = dragFrom; draw(); } };
+let dragFrom = null, before = null;
+// preventDefault: 크롬이 그림 자체를 끌어 옮기려 해서 구간 끌기가 중간에 끊기는 것을 막는다
+$("wrap").onmousedown = ev => { ev.preventDefault(); if (spanMode(view[k])) { before = [s, e]; dragFrom = xToT(ev); s = e = dragFrom; draw(); } };
 window.onmousemove = ev => { if (dragFrom !== null) { const t = xToT(ev); s = Math.min(dragFrom, t); e = Math.max(dragFrom, t); draw(); } };
-window.onmouseup = () => { dragFrom = null; };
+// 끌지 않고 클릭만 했으면(0.05초 미만) 원래 구간으로 되돌린다
+window.onmouseup = () => { if (dragFrom !== null && e - s < 0.05) { [s, e] = before; draw(); } dragFrom = null; };
 
 async function decide(v) {
   if (saving) return;
