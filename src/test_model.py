@@ -1,6 +1,6 @@
 """train.py로 저장한 모델을 시험지로 채점한다: 클립 PR-AUC, 묶음 단위 부트스트랩 95% 구간, 통과 여부와 참고 기록(9번 티켓).
 시험지는 최종 모델을 정한 뒤 한 번만 연다. 다시 열면 열어 본 횟수가 결과 파일에 남는다.
-사용: python src/test_model.py prolongation
+사용: python src/test_model.py prolongation [모델 버전] [all|real] [시험지 버전]  (예: v1 모델을 새 시험지로: prolongation v1 all v2)
 """
 import json
 import sys
@@ -11,7 +11,7 @@ import torch
 from sklearn.metrics import average_precision_score, f1_score, precision_score, recall_score, roc_auc_score
 
 from model import SmallCNN
-from train import DEVICE, ROOT, clip_scores, load, predict
+from train import DEVICE, clip_scores, load, predict, run_dir
 
 N_BOOT = 2000
 
@@ -29,11 +29,12 @@ def bootstrap(c, seed=0):
     return [float(v) for v in np.percentile(vals, [2.5, 97.5])]
 
 
-def main(label):
+def main(label, ver="v1", mix="all", data_ver=None):
     """모델을 열어 시험지를 채점하고 결과를 출력·저장한다."""
-    out = ROOT / "outputs" / label
+    data_ver = data_ver or ver
+    out = run_dir(label, ver, mix)
     cfg = json.loads((out / "config.json").read_text(encoding="utf-8"))
-    _, X, _, win = load(label)
+    _, X, _, win = load(label, data_ver)
     model = SmallCNN().to(DEVICE)
     model.load_state_dict(torch.load(out / "model.pth", weights_only=True)["state_dict"])
 
@@ -48,7 +49,8 @@ def main(label):
     kind = np.where(neg["label"] != "normal", "다른 이상 라벨", np.where(neg["origin"] == "youtube", "유튜브 정상", "그 밖의 정상"))
     false_alarm = pred[c["y"] == 0].groupby(kind).agg(["mean", "size"])
 
-    path = out / "test_result.json"
+    path = out / ("test_result.json" if data_ver == ver else f"test_result_{data_ver}.json")
+    tp, pos = int(pred[c["y"] == 1].sum()), int(c["y"].sum())
     opened = json.loads(path.read_text(encoding="utf-8"))["opened"] + 1 if path.exists() else 1
     result = {
         "opened": opened,
@@ -58,6 +60,7 @@ def main(label):
         "threshold": cfg["threshold"],
         "precision": precision_score(c["y"], pred, zero_division=0),
         "recall": recall_score(c["y"], pred),
+        "recall_frac": f"{tp}/{pos}", "precision_frac": f"{tp}/{int(pred.sum())}",  # PPT 점수표용 분수
         "f1": f1_score(c["y"], pred),
         "false_alarm_by_kind": {k: {"rate": float(r["mean"]), "clips": int(r["size"])} for k, r in false_alarm.iterrows()},
         "window_pr_auc": average_precision_score(win.loc[te, "y"], p),
@@ -69,4 +72,4 @@ def main(label):
 
 
 if __name__ == "__main__":
-    main(sys.argv[1])
+    main(*sys.argv[1:])

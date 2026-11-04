@@ -1,6 +1,6 @@
 """라벨 하나의 이진 모델을 시드 3개로 학습하고, 실제 검증 점수가 가장 좋은 모델을 outputs/<label>/에 저장한다.
 채점·멈추기·기준선은 9번 티켓을 따른다. 시험지는 여기서 열지 않는다(test_model.py).
-사용: python src/train.py prolongation
+사용: python src/train.py prolongation [v1|v2] [all|real|all_aug|real_aug]  (real = 공부용에서 합성을 빼고 실제만, _aug = SpecAugment 켜기)
 """
 import copy
 import json
@@ -19,14 +19,20 @@ ROOT = Path(__file__).resolve().parent.parent
 DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
 EPOCHS, BATCH, LR = 30, 32, 1e-3
 SEEDS = [0, 1, 2]
+MAX_F, MAX_T = 8, 20  # SpecAugment: 멜 8줄, 20프레임(0.2초). 연장 구간(중앙값 0.6초)이 지워지지 않게 시간은 짧게
 
 
-def load(label):
+def load(label, ver="v1"):
     """설정 JSON, 조각 배열(float16), 조각 정답, 조각 목록을 읽는다."""
     cfg = json.loads((ROOT / "configs" / f"{label}.json").read_text(encoding="utf-8"))
-    d = np.load(ROOT / "data" / f"{label}_v1.npz")
-    win = pd.read_csv(ROOT / "data" / f"{label}_v1_windows.csv", encoding="utf-8-sig")
+    d = np.load(ROOT / "data" / f"{label}_{ver}.npz")
+    win = pd.read_csv(ROOT / "data" / f"{label}_{ver}_windows.csv", encoding="utf-8-sig")
     return cfg, d["X"], d["y"].astype(np.float32), win
+
+
+def run_dir(label, ver, mix):
+    """결과 폴더. v1은 backend가 복사해 간 outputs/<label>을 그대로 둔다."""
+    return ROOT / "outputs" / (label if ver == "v1" else f"{label}_{ver}_{mix}")
 
 
 def predict(model, X, mean, std):
@@ -53,17 +59,29 @@ def best_threshold(y, p):
     return float(th[np.argmax(f1[:-1])])
 
 
-def train_one(seed, X, y, win, mean, std):
-    """시드 하나로 학습하고, 최근 3에폭 실제 검증 PR-AUC 평균이 가장 높았던 에폭의 가중치를 돌려준다."""
+def spec_augment(x, gen):
+    """조각마다 멜 줄 한 묶음과 시간 한 구간을 무작위로 가린다(0 = 정규화 후 평균값). 연장·아님에 똑같이 적용한다."""
+    B, _, F, T = x.shape
+    f = torch.randint(0, MAX_F + 1, (B, 1, 1, 1), generator=gen)
+    t = torch.randint(0, MAX_T + 1, (B, 1, 1, 1), generator=gen)
+    f0 = (torch.rand(B, 1, 1, 1, generator=gen) * (F - f + 1)).long()
+    t0 = (torch.rand(B, 1, 1, 1, generator=gen) * (T - t + 1)).long()
+    fi, ti = torch.arange(F).view(1, 1, F, 1), torch.arange(T).view(1, 1, 1, T)
+    return x.masked_fill(((fi >= f0) & (fi < f0 + f)) | ((ti >= t0) & (ti < t0 + t)), 0.0)
+
+
+def train_one(seed, X, y, win, mean, std, tr, aug=False):
+    """시드 하나로 공부용(tr) 조각을 학습하고, 최근 3에폭 실제 검증 PR-AUC 평균이 가장 높았던 에폭의 가중치를 돌려준다."""
     torch.manual_seed(seed)
-    tr = (win["slot"] == "train").to_numpy()
     rv = ((win["slot"] == "val") & (win["source"] == "real")).to_numpy()
-    Xtr, ytr = torch.from_numpy(X[tr]), torch.from_numpy(y[tr])
+    # 공부용을 처음에 한 번만 장치(GPU)로 올린다. 배치마다 CPU에서 옮기면 GPU가 대부분 논다
+    Xtr, ytr = torch.from_numpy(X[tr]).to(DEVICE), torch.from_numpy(y[tr]).to(DEVICE)
     model = SmallCNN().to(DEVICE)
     opt = torch.optim.AdamW(model.parameters(), lr=LR)
     pos_weight = ((ytr == 0).sum() / (ytr == 1).sum()).to(DEVICE)
     loss_fn = nn.BCEWithLogitsLoss(pos_weight=pos_weight)
     gen = torch.Generator().manual_seed(seed)
+    aug_gen = torch.Generator().manual_seed(seed + 100)  # 따로 두어 증강을 켜도 배치 순서는 같게
 
     hist, best = [], (-1.0, -1, None)
     for ep in range(EPOCHS):
@@ -71,8 +89,10 @@ def train_one(seed, X, y, win, mean, std):
         for idx in torch.randperm(len(Xtr), generator=gen).split(BATCH):
             if len(idx) < 2:  # 배치정규화는 조각 1개로는 학습할 수 없다
                 continue
-            x = ((Xtr[idx].float() - mean) / std).unsqueeze(1).to(DEVICE)
-            loss = loss_fn(model(x), ytr[idx].to(DEVICE))
+            x = ((Xtr[idx.to(DEVICE)].float() - mean) / std).unsqueeze(1)
+            if aug:
+                x = spec_augment(x.cpu(), aug_gen).to(DEVICE)
+            loss = loss_fn(model(x), ytr[idx.to(DEVICE)])
             opt.zero_grad()
             loss.backward()
             opt.step()
@@ -85,16 +105,17 @@ def train_one(seed, X, y, win, mean, std):
     return best
 
 
-def main(label):
+def main(label, ver="v1", mix="all"):
     """시드별 학습 → 가장 좋은 모델 고르기 → 기준선 정하기 → 모델·설정 JSON·학습 기록 저장."""
-    cfg, X, y, win = load(label)
-    tr = (win["slot"] == "train").to_numpy()
+    assert mix in ("all", "real", "all_aug", "real_aug"), mix
+    cfg, X, y, win = load(label, ver)
+    tr = ((win["slot"] == "train") & (mix.startswith("all") | (win["source"] == "real"))).to_numpy()
     xs = X[tr].astype(np.float32)
     mean, std = float(xs.mean()), float(xs.std())
     del xs
     print(f"장치 {DEVICE}, 공부용 조각 {tr.sum()}개, 평균 {mean:.2f}, 표준편차 {std:.2f}")
 
-    runs = {s: train_one(s, X, y, win, mean, std) for s in SEEDS}
+    runs = {s: train_one(s, X, y, win, mean, std, tr, mix.endswith("_aug")) for s in SEEDS}
     scores = [r[0] for r in runs.values()]
     seed = max(runs, key=lambda s: runs[s][0])
     _, epoch, state = runs[seed]
@@ -118,7 +139,7 @@ def main(label):
     }
     print(json.dumps(result, ensure_ascii=False, indent=2))
 
-    out = ROOT / "outputs" / label
+    out = run_dir(label, ver, mix)
     out.mkdir(parents=True, exist_ok=True)
     torch.save({"state_dict": {k: v.cpu() for k, v in state.items()}}, out / "model.pth")
     config = {**cfg, "size": "small", "mean": mean, "std": std, "threshold": threshold}
@@ -128,4 +149,4 @@ def main(label):
 
 
 if __name__ == "__main__":
-    main(sys.argv[1])
+    main(*sys.argv[1:])
