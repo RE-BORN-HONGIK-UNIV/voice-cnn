@@ -1,9 +1,12 @@
 """라벨 하나의 이진 모델을 시드 3개로 학습하고, 실제 검증 점수가 가장 좋은 모델을 outputs/<label>/에 저장한다.
-채점·멈추기·기준선은 9번 티켓을 따른다. 시험지는 여기서 열지 않는다(test_model.py).
-사용: python src/train.py prolongation [v1|v2] [all|real|all_aug|real_aug]  (real = 공부용에서 합성을 빼고 실제만, _aug = SpecAugment 켜기)
+시험지는 여기서 열지 않는다(test_model.py).
+사용: python src/train.py prolongation [v1|v2] [all|real|s<배수>|s<배수>v1][_aug]
+  real = 실제만, all = 실제+합성 v1, s4 = 실제+합성 v2를 실제 클립 수의 4배, s4v1 = s4에 합성 v1까지, _aug = SpecAugment 켜기
 """
 import copy
 import json
+import random
+import re
 import sys
 from pathlib import Path
 
@@ -105,11 +108,29 @@ def train_one(seed, X, y, win, mean, std, tr, aug=False):
     return best
 
 
+def train_mask(win, mix):
+    """mix에 맞는 공부용 조각. 합성 v2는 세트(목소리·문장) 단위로 고정 순서 앞에서부터 뽑아 1배 ⊂ 2배 ⊂ 4배가 되게 한다."""
+    base = mix.removesuffix("_aug")
+    tr, real = win["slot"] == "train", win["source"] == "real"
+    syn2 = win["origin"] == "syn2"
+    syn1 = (win["source"] == "synthetic") & ~syn2
+    if base == "real":
+        return (tr & real).to_numpy()
+    if base == "all":
+        return (tr & (real | syn1)).to_numpy()
+    m = re.fullmatch(r"s(\d+)(v1)?", base)
+    assert m, mix
+    groups = sorted(win.loc[tr & syn2, "group"].unique())
+    random.Random(0).shuffle(groups)
+    n = round(int(m[1]) * win.loc[tr & real, "clip"].nunique() / 3)  # 세트 하나 = 클립 3개
+    assert n <= len(groups), f"합성 v2 세트가 모자람: {n} > {len(groups)}"
+    return (tr & (real | win["group"].isin(groups[:n]) | (syn1 & bool(m[2])))).to_numpy()
+
+
 def main(label, ver="v1", mix="all"):
     """시드별 학습 → 가장 좋은 모델 고르기 → 기준선 정하기 → 모델·설정 JSON·학습 기록 저장."""
-    assert mix in ("all", "real", "all_aug", "real_aug"), mix
     cfg, X, y, win = load(label, ver)
-    tr = ((win["slot"] == "train") & (mix.startswith("all") | (win["source"] == "real"))).to_numpy()
+    tr = train_mask(win, mix)
     xs = X[tr].astype(np.float32)
     mean, std = float(xs.mean()), float(xs.std())
     del xs
@@ -133,7 +154,7 @@ def main(label, ver="v1", mix="all"):
         "real_val_pr_auc": average_precision_score(real["y"], real["p"]),
         "real_val_roc_auc": roc_auc_score(real["y"], real["p"]),
         "syn_val_pr_auc": average_precision_score(syn["y"], syn["p"]),
-        # 출처 지름길 점검: 유튜브 '아님' 클립 확률이 높으면 "유튜브 = 있음"을 배운 것(19번 티켓)
+        # 출처 지름길 점검: 유튜브 '아님' 클립 확률이 높으면 "유튜브 = 있음"을 배운 것
         "real_val_youtube_neg_median": float(real.loc[(real["origin"] == "youtube") & (real["y"] == 0), "p"].median()),
         "threshold": threshold,
     }
