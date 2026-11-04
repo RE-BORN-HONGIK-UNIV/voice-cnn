@@ -1,6 +1,6 @@
 """떨림 모델의 학습 재료를 골라 3초 조각으로 자르고 로그-멜 배열로 바꿔 data/tremor_v1.npz와 조각 목록 CSV로 저장한다.
-재료는 14번, 손질은 15번 티켓을 따른다. 떨림 클립은 구간 표시 없이 모든 조각을 떨림으로 본다.
---codec을 붙이면 유튜브가 아닌 공부용 클립의 압축 흉내 판을 더한다(19번 티켓). 자르기·저장(build)은 에너지 재료도 같이 쓴다.
+떨림 클립은 구간 표시 없이 모든 조각을 떨림으로 본다.
+--codec을 붙이면 유튜브가 아닌 공부용 클립의 압축 흉내 판을 더한다. 자르기·저장(build)은 에너지 재료도 같이 쓴다.
 v2는 다시 듣기(labels/tremor_relisten.csv) 결과로 떨림을 고르고 구간을 쓰며, 지인 녹음을 모두 '아님'으로 더한다. 사용: python src/build_tremor_set.py v2 --codec
 """
 import json
@@ -36,14 +36,14 @@ def table():
 
 
 def pick_clips():
-    """14번 티켓 규칙대로 떨림 모델에 쓸 클립을 골라 자리(slot)와 정답(y)을 붙인다."""
+    """떨림 모델에 쓸 클립을 골라 자리(slot)와 정답(y)을 붙인다."""
     df, relisten = table()
     marks = pd.read_csv(ROOT / "labels" / "prolongation_marks.csv", encoding="utf-8-sig")
     real, syn = df[df["source"] == "real"], df[df["source"] == "synthetic"]
     # 뺄 파일과 배경음·효과음 클립은 양쪽 모두에서 뺀다. '연장도 있음'은 떨림 모델에서는 그대로 쓴다.
     noisy = relisten["note"].isin(["배경음", "효과음"])
     bad = set(relisten.loc[(relisten["exclude"] == "O") | noisy, "file"])
-    # 떨림도 들리거나 애매한 연장·에너지 클립(19번 티켓)
+    # 떨림도 들리거나 애매한 연장·에너지 클립
     bad |= set(marks.loc[marks["note"].fillna("").str.contains("떨림"), "file"])
     bad |= set(relisten.loc[relisten["note"].fillna("").str.contains("떨림"), "file"])
     real = real[~real["file"].isin(bad)]
