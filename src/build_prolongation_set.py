@@ -21,6 +21,7 @@ TOL = 0.25  # 손으로 적은 연장 구간이 이만큼 조각 밖으로 나�
 VER = sys.argv[1] if len(sys.argv) > 1 else "v1"
 OUT = ROOT / "data" / f"prolongation_{VER}"
 SYN2 = Path(r"G:\내 드라이브\tts_dataset\synthetic_v2\full")
+SYN2_EXTRA_MAX = 1.2  # 보통판보다 1.2초 넘게 늘어난 합성 연장은 폭주(무작위 30세트 중 1.88초짜리가 귀로 "기괴하게 길어짐")
 
 
 def rel(path):
@@ -63,7 +64,7 @@ def with_friend(clips):
 
 
 def friend_clips():
-    """확인을 통과한 지인 녹음에 자리를 붙인다. 공부·검증용 사람 중 25%를 검증용으로 뗀다(지도 1의 60/20/20과 같은 비율)."""
+    """확인을 통과한 지인 녹음에 자리를 붙인다. 공부·검증용 사람 중 25%를 검증용으로 뗀다(v1의 공부·검증·시험 60/20/20과 같은 비율)."""
     df = pd.read_csv(ROOT / "data" / "friend_manifest.csv", encoding="utf-8-sig")
     review = pd.read_csv(ROOT / "labels" / "friend_review.csv", encoding="utf-8-sig")
     split = pd.read_csv(ROOT / "splits" / "split_friend_v2.csv")
@@ -79,11 +80,15 @@ def friend_clips():
 
 
 def syn2_clips():
-    """합성 v2(연장·보통·천천히 세트)를 공부용으로 붙인다. 연장이 제대로 안 늘어난 세트는 셋 다 뺀다."""
+    """합성 v2(연장·보통·천천히 세트)를 공부용으로 붙인다. 연장이 제대로 안 늘어난 세트는 셋 다 뺀다.
+    귀 확인(full_check·long_check)에서 연장 X면 빼고, 1.2초 넘게 늘어났어도 귀로 O면 남긴다."""
     m = pd.read_csv(SYN2 / "manifest.csv", encoding="utf-8-sig")
     m["group"] = "syn2:" + m["voice_name"] + "__" + m["sentence_id"]
+    ear = pd.concat([pd.read_csv(p, encoding="utf-8-sig", dtype=str) for p in SYN2.parent.glob("*_check/listen_review.csv")])
+    ear_ok, ear_x = (set("syn2:" + ear.loc[ear["pro"] == v, "key"]) for v in ("O", "X"))
     pro = m["kind"] == "prolong"
-    bad = m.loc[pro & ((m["status"] != "ok") | ~(m["span_e"] - m["span_s"] <= CFG["win_sec"])), "group"]
+    long = (m["extra_sec"] > SYN2_EXTRA_MAX) & ~m["group"].isin(ear_ok)
+    bad = m.loc[pro & ((m["status"] != "ok") | long | m["group"].isin(ear_x) | ~(m["span_e"] - m["span_s"] <= CFG["win_sec"])), "group"]
     m = m[~m["group"].isin(bad)]
     return m.assign(file="syn2/" + m["file"], path=m["file"].map(lambda f: str(SYN2 / "audio" / f)), source="synthetic",
                     origin="syn2", kind="syn2_" + m["kind"], label=np.where(m["kind"] == "prolong", "prolongation", "normal"),

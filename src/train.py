@@ -122,8 +122,10 @@ def train_mask(win, mix):
     assert m, mix
     groups = sorted(win.loc[tr & syn2, "group"].unique())
     random.Random(0).shuffle(groups)
-    n = round(int(m[1]) * win.loc[tr & real, "clip"].nunique() / 3)  # 세트 하나 = 클립 3개
-    assert n <= len(groups), f"합성 v2 세트가 모자람: {n} > {len(groups)}"
+    per_set = win.loc[tr & syn2, "clip"].nunique() / len(groups)  # 연장은 3개(연장·보통·천천히), 에너지는 작아짐까지 4개
+    n = round(int(m[1]) * win.loc[tr & real, "clip"].nunique() / per_set)
+    if n > len(groups):  # 가진 세트보다 많이 달라면 전부 쓰고 실제 배수를 알린다
+        print(f"합성 v2 세트가 모자라 전부 사용: {len(groups)}/{n}세트 (실제 {int(m[1]) * len(groups) / n:.2f}배)")
     return (tr & (real | win["group"].isin(groups[:n]) | (syn1 & bool(m[2])))).to_numpy()
 
 

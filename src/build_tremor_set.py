@@ -1,7 +1,8 @@
 """떨림 모델의 학습 재료를 골라 3초 조각으로 자르고 로그-멜 배열로 바꿔 data/tremor_v1.npz와 조각 목록 CSV로 저장한다.
 떨림 클립은 구간 표시 없이 모든 조각을 떨림으로 본다.
 --codec을 붙이면 유튜브가 아닌 공부용 클립의 압축 흉내 판을 더한다. 자르기·저장(build)은 에너지 재료도 같이 쓴다.
-v2는 다시 듣기(labels/tremor_relisten.csv) 결과로 떨림을 고르고 구간을 쓰며, 지인 녹음을 모두 '아님'으로 더한다. 사용: python src/build_tremor_set.py v2 --codec
+v2는 다시 듣기(labels/tremor_relisten.csv) 결과로 떨림을 고르고 구간을 쓰며, 지인 녹음을 모두 '아님'으로 더한다.
+합성 v2 떨림판이 Drive에 있으면 같은 목소리·문장의 재합성·보통·천천히·연장판과 한 세트로 공부용에 넣는다. 사용: python src/build_tremor_set.py v2 --codec
 """
 import json
 import subprocess
@@ -13,7 +14,7 @@ import numpy as np
 import pandas as pd
 
 import audio_prep
-from build_prolongation_set import TOL, TRAIN_HOP, friend_clips, rel
+from build_prolongation_set import SYN2, TOL, TRAIN_HOP, friend_clips, rel, syn2_clips
 from make_split import group_of
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -22,6 +23,7 @@ VER = "v2" if "v2" in sys.argv else "v1"
 OUT = ROOT / "data" / f"tremor_{VER}"
 CODEC = "--codec" in sys.argv
 SYN_KINDS = ["tremor_v1", "normal_energy", "slow_normal", "prolongation", "world_resynth_normal"]
+TREMOR2 = SYN2.parent / "tremor"
 
 
 def table():
@@ -41,12 +43,13 @@ def pick_clips():
     marks = pd.read_csv(ROOT / "labels" / "prolongation_marks.csv", encoding="utf-8-sig")
     real, syn = df[df["source"] == "real"], df[df["source"] == "synthetic"]
     # 뺄 파일과 배경음·효과음 클립은 양쪽 모두에서 뺀다. '연장도 있음'은 떨림 모델에서는 그대로 쓴다.
-    noisy = relisten["note"].isin(["배경음", "효과음"])
-    bad = set(relisten.loc[(relisten["exclude"] == "O") | noisy, "file"])
+    # v2는 배경음 클립을 공부용에서만 빼고 검증·시험지에는 남긴다(검증 떨림이 너무 적고, 음악에 속는지도 본다).
+    noisy = set(relisten.loc[relisten["note"].isin(["배경음", "효과음"]), "file"])
+    bad = set(relisten.loc[relisten["exclude"] == "O", "file"])
     # 떨림도 들리거나 애매한 연장·에너지 클립
     bad |= set(marks.loc[marks["note"].fillna("").str.contains("떨림"), "file"])
     bad |= set(relisten.loc[relisten["note"].fillna("").str.contains("떨림"), "file"])
-    real = real[~real["file"].isin(bad)]
+    real = real[~real["file"].isin(bad) & ~(real["file"].isin(noisy) & ((real["slot"] == "train") | (VER == "v1")))]
     syn = syn[syn["kind"].isin(SYN_KINDS) & ~syn["qc"].isin(["hold", "exclude"])]
 
     clips = pd.concat([real, syn])
@@ -62,8 +65,23 @@ def with_relisten(clips):
     떨림 새 시험지가 없으므로 v1 자리는 그대로 두고, 지인 시험지 녹음은 '아님'으로 시험지에 들어간다."""
     r = pd.read_csv(ROOT / "labels" / "tremor_relisten.csv", encoding="utf-8-sig", dtype=str).fillna("").set_index("file")
     clips = clips[~clips["file"].isin(r.index[r["verdict"].isin(["긴장만", "애매", "제외"])])]
+    # 배경음악이 깔린 떨림은 공부용에서만 뺀다('아님'에는 음악이 없어 "음악 = 떨림"을 배울 수 있음). 검증·시험지에는 남겨 음악에 속는지 본다
+    music = r.index[r["note"].str.contains("배경음악")]
+    clips = clips[~(clips["file"].isin(music) & (clips["slot"] == "train"))]
     clips = clips.assign(span_s=clips["file"].map(r["start_sec"]), span_e=clips["file"].map(r["end_sec"]))
-    return pd.concat([clips, friend_clips()])
+    clips = pd.concat([clips, friend_clips()])
+    return pd.concat([clips, syn2_tremor()]) if (TREMOR2 / "manifest.csv").exists() else clips
+
+
+def syn2_tremor():
+    """합성 v2 세트(보통·천천히·연장 = 아님)에 같은 목소리·문장의 떨림판(있음)과 재합성판(아님)을 더한다."""
+    s = syn2_clips()
+    t = pd.read_csv(TREMOR2 / "manifest.csv", encoding="utf-8-sig")
+    t["group"] = "syn2:" + t["voice_name"] + "__" + t["sentence_id"]
+    t = t[t["group"].isin(s["group"])]
+    extra = [t.assign(file="syn2t/" + t[col], path=t[col].map(lambda x: str(TREMOR2 / "audio" / x)), kind="syn2_" + kind, label=label)
+             for col, kind, label in [("tremor_file", "tremor", "tremor"), ("resynth_file", "resynth", "normal")]]
+    return pd.concat([s, *(e.assign(source="synthetic", origin="syn2", sentence=e["sentence_id"], variant="", slot="train") for e in extra)])
 
 
 def in_span(starts, a, b, win):
@@ -91,11 +109,13 @@ def build(clips, cfg, out, codec):
             versions.append((1, load_compressed(row["path"], cfg)))
         for c, y in versions:
             st = audio_prep.starts(y, cfg, TRAIN_HOP if train else cfg["judge_hop_sec"])
-            if train and row["y"] == 1 and row["origin"] == "friend":  # 지인 작아짐은 문장 끝에서 작아지므로 끝 조각만 '있음'
+            # 지인·합성 v2 작아짐은 문장 끝에서 작아지므로 끝 조각만 '있음'
+            if train and row["y"] == 1 and row["label"] == "energy" and row["origin"] in ("friend", "syn2"):
                 st = st[-1:]
             span = row.get("span_s")
-            if train and row["y"] == 1 and isinstance(span, str) and span:  # 표시한 떨림 구간을 담은 조각만 '있음'
-                st = in_span(st, float(span), float(row["span_e"]), cfg["win_sec"])
+            if train and row["y"] == 1 and isinstance(span, str) and span:  # 표시한 떨림 구간(여러 개면 ;로 구분)을 담은 조각만 '있음'
+                pairs = zip(span.split(";"), row["span_e"].split(";"))
+                st = sorted({x for a, b in pairs for x in in_span(st, float(a), float(b), cfg["win_sec"])})
             for s in st:
                 mel = audio_prep.logmel(y, s, cfg)
                 if mel is not None:
