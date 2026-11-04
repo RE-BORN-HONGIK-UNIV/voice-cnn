@@ -1,6 +1,7 @@
 """떨림 모델의 학습 재료를 골라 3초 조각으로 자르고 로그-멜 배열로 바꿔 data/tremor_v1.npz와 조각 목록 CSV로 저장한다.
 재료는 14번, 손질은 15번 티켓을 따른다. 떨림 클립은 구간 표시 없이 모든 조각을 떨림으로 본다.
 --codec을 붙이면 유튜브가 아닌 공부용 클립의 압축 흉내 판을 더한다(19번 티켓). 자르기·저장(build)은 에너지 재료도 같이 쓴다.
+v2는 다시 듣기(labels/tremor_relisten.csv) 결과로 떨림을 고르고 구간을 쓰며, 지인 녹음을 모두 '아님'으로 더한다. 사용: python src/build_tremor_set.py v2 --codec
 """
 import json
 import subprocess
@@ -12,12 +13,13 @@ import numpy as np
 import pandas as pd
 
 import audio_prep
-from build_prolongation_set import TRAIN_HOP, rel
+from build_prolongation_set import TOL, TRAIN_HOP, friend_clips, rel
 from make_split import group_of
 
 ROOT = Path(__file__).resolve().parent.parent
 CFG = json.loads((ROOT / "configs" / "tremor.json").read_text(encoding="utf-8"))
-OUT = ROOT / "data" / "tremor_v1"
+VER = "v2" if "v2" in sys.argv else "v1"
+OUT = ROOT / "data" / f"tremor_{VER}"
 CODEC = "--codec" in sys.argv
 SYN_KINDS = ["tremor_v1", "normal_energy", "slow_normal", "prolongation", "world_resynth_normal"]
 
@@ -48,9 +50,25 @@ def pick_clips():
     syn = syn[syn["kind"].isin(SYN_KINDS) & ~syn["qc"].isin(["hold", "exclude"])]
 
     clips = pd.concat([real, syn])
+    if VER == "v2":
+        clips = with_relisten(clips)
     clips["y"] = (clips["label"] == "tremor").astype(int)
     assert clips["slot"].notna().all()
     return clips.reset_index(drop=True)
+
+
+def with_relisten(clips):
+    """v2: 다시 듣기에서 떨림이 아니라고 한 실제 떨림 클립(긴장만·애매·제외)을 빼고 떨리는 구간을 붙인 뒤, 지인 녹음을 모두 '아님'으로 더한다.
+    떨림 새 시험지가 없으므로 v1 자리는 그대로 두고, 지인 시험지 녹음은 '아님'으로 시험지에 들어간다."""
+    r = pd.read_csv(ROOT / "labels" / "tremor_relisten.csv", encoding="utf-8-sig", dtype=str).fillna("").set_index("file")
+    clips = clips[~clips["file"].isin(r.index[r["verdict"].isin(["긴장만", "애매", "제외"])])]
+    clips = clips.assign(span_s=clips["file"].map(r["start_sec"]), span_e=clips["file"].map(r["end_sec"]))
+    return pd.concat([clips, friend_clips()])
+
+
+def in_span(starts, a, b, win):
+    """떨리는 구간을 통째로 담거나(구간이 짧을 때) 구간 안에 통째로 들어가는(구간이 길 때) 조각 시작초만 남긴다."""
+    return [s for s in starts if (s <= a + TOL and s + win >= b - TOL) or (s >= a - TOL and s + win <= b + TOL)]
 
 
 def load_compressed(path, cfg):
@@ -72,7 +90,13 @@ def build(clips, cfg, out, codec):
         if codec and train and row["origin"] != "youtube":
             versions.append((1, load_compressed(row["path"], cfg)))
         for c, y in versions:
-            for s in audio_prep.starts(y, cfg, TRAIN_HOP if train else cfg["judge_hop_sec"]):
+            st = audio_prep.starts(y, cfg, TRAIN_HOP if train else cfg["judge_hop_sec"])
+            if train and row["y"] == 1 and row["origin"] == "friend":  # 지인 작아짐은 문장 끝에서 작아지므로 끝 조각만 '있음'
+                st = st[-1:]
+            span = row.get("span_s")
+            if train and row["y"] == 1 and isinstance(span, str) and span:  # 표시한 떨림 구간을 담은 조각만 '있음'
+                st = in_span(st, float(span), float(row["span_e"]), cfg["win_sec"])
+            for s in st:
                 mel = audio_prep.logmel(y, s, cfg)
                 if mel is not None:
                     mels.append(mel.astype(np.float16))

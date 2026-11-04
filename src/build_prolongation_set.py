@@ -1,8 +1,10 @@
-"""연장 모델의 학습 재료를 골라 3초 조각으로 자르고 로그-멜 배열로 바꿔 data/prolongation_v1.npz와 조각 목록 CSV로 저장한다.
+"""연장 모델의 학습 재료를 골라 3초 조각으로 자르고 로그-멜 배열로 바꿔 data/prolongation_<버전>.npz와 조각 목록 CSV로 저장한다.
+v2는 확인을 통과한 지인 녹음을 더하고 지인 시험지를 새 시험지로 쓴다. 사용: python src/build_prolongation_set.py [v1|v2]
 재료는 4번, 조각 정답은 7번, 손질은 6번 티켓을 따른다. 공부용은 0.5초 간격으로 자르고, 검증용·시험지는 판별처럼 1초 간격으로 모든 조각을 자른다.
 정규화(평균·표준편차)는 학습 때 공부용에서 구하므로 여기서는 바닥값까지만 적용한 dB 값을 저장한다.
 """
 import json
+import random
 import sys
 from pathlib import Path, PureWindowsPath
 
@@ -16,7 +18,8 @@ ROOT = Path(__file__).resolve().parent.parent
 CFG = json.loads((ROOT / "configs" / "prolongation.json").read_text(encoding="utf-8"))
 TRAIN_HOP = 0.5
 TOL = 0.25  # 손으로 적은 연장 구간이 이만큼 조각 밖으로 나가도 봐준다
-OUT = ROOT / "data" / "prolongation_v1"
+VER = sys.argv[1] if len(sys.argv) > 1 else "v1"
+OUT = ROOT / "data" / f"prolongation_{VER}"
 
 
 def rel(path):
@@ -43,10 +46,33 @@ def pick_clips():
     syn = syn[syn["kind"].isin(["normal_energy", "slow_normal", "prolongation"]) & ~syn["qc"].isin(["hold", "exclude"])]
 
     clips = pd.concat([real[real["label"] == "prolongation"], negatives, syn])
+    if VER == "v2":
+        clips = with_friend(clips)
     clips["y"] = (clips["label"] == "prolongation").astype(int)
     clips["variant"] = np.where(clips["kind"] == "prolongation", clips["path"].str[-5], "")  # 합성 연장 B/C
     assert clips["slot"].notna().all()
     return clips.reset_index(drop=True)
+
+
+def with_friend(clips):
+    """v2: v1 시험지는 이미 열어 봤으므로 공부용으로 돌리고, 지인 녹음을 더한다(새 시험지는 지인 녹음)."""
+    return pd.concat([clips.assign(slot=clips["slot"].replace("test", "train")), friend_clips()])
+
+
+def friend_clips():
+    """확인을 통과한 지인 녹음에 자리를 붙인다. 공부·검증용 사람 중 25%를 검증용으로 뗀다(지도 1의 60/20/20과 같은 비율)."""
+    df = pd.read_csv(ROOT / "data" / "friend_manifest.csv", encoding="utf-8-sig")
+    review = pd.read_csv(ROOT / "labels" / "friend_review.csv", encoding="utf-8-sig")
+    split = pd.read_csv(ROOT / "splits" / "split_friend_v2.csv")
+    df = df[~df["path"].isin(review.loc[review["exclude"] == "O", "path"])]
+    sids = sorted(split.loc[split["split"] == "trainval", "sid"])
+    random.Random(42).shuffle(sids)
+    val = set(sids[:round(len(sids) * 0.25)])
+    test = df["sid"].map(dict(zip(split["sid"], split["split"]))) == "test"
+    return df.assign(
+        slot=np.where(test, "test", np.where(df["sid"].isin(val), "val", "train")),
+        file=df["path"], path=df["path"].map(lambda p: str(ROOT / p)),
+        source="real", origin="friend", variant="", sentence="", group="friend:" + df["sid"])
 
 
 def positive_starts(row, all_starts, marks):
@@ -68,6 +94,8 @@ def main():
     """클립을 골라 조각마다 로그-멜을 만들고, 배열과 조각 목록을 저장한 뒤 개수를 출력한다."""
     clips = pick_clips()
     marks = pd.read_csv(ROOT / "labels" / "prolongation_marks.csv", encoding="utf-8-sig")
+    if VER == "v2":
+        marks = pd.concat([marks, pd.read_csv(ROOT / "labels" / "friend_prolong_marks.csv", encoding="utf-8-sig")])
     rows, mels = [], []
     for i, row in clips.iterrows():
         y = audio_prep.load(row["path"], CFG)
