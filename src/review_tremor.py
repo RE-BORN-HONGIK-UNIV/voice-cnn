@@ -1,7 +1,9 @@
 """실제 떨림 클립을 다시 듣고 판정하는 페이지를 내 컴퓨터에서 띄운다(python src/review_tremor.py → 브라우저가 열림).
 그림은 멜(위) + 음높이 곡선(아래)이고, 흰 점선은 컴퓨터가 추정한 떨림 구간이다. 판정과 구간은 누를 때마다 labels/tremor_relisten.csv에 저장한다.
+python src/review_tremor.py cand 는 유튜브 떨림 후보(find_tremor_youtube.py 결과)를 같은 화면으로 판정해 labels/tremor_youtube.csv에 저장한다.
 """
 import json
+import sys
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -15,15 +17,19 @@ import matplotlib.pyplot as plt
 
 from build_tremor_set import ROOT, table
 
-OUT = ROOT / "labels" / "tremor_relisten.csv"
-FIG = ROOT / "outputs" / "tremor_check" / "clip"
+CAND = len(sys.argv) > 1 and sys.argv[1] == "cand"
+OUT = ROOT / "labels" / ("tremor_youtube.csv" if CAND else "tremor_relisten.csv")
+FIG = ROOT / "outputs" / "tremor_check" / ("cand" if CAND else "clip")
 PAGE = ROOT / "src" / "review_tremor.html"
 SR, HOP, PORT = 16000, 160, 8766
 VERDICTS = ["떨림", "긴장만", "애매", "제외"]
 
 
 def clips():
-    """실제 떨림 클립 목록(파일·경로·자리·예전 메모)."""
+    """실제 떨림 클립 목록(파일·경로·자리·예전 메모). 후보 모드면 유튜브 후보 목록(메모 자리에 제목·주소)."""
+    if CAND:
+        c = pd.read_csv(ROOT / "data" / "yt_tremor" / "candidates.csv", encoding="utf-8-sig")
+        return c.assign(slot="유튜브 후보", old_note=c["title"] + " · " + c["url"])
     df, relisten = table()
     t = df[(df["source"] == "real") & (df["label"] == "tremor")].reset_index(drop=True)
     old = relisten.set_index("file")["note"].fillna("")
@@ -83,8 +89,9 @@ def analyze(i):
 def save(d):
     """클립 하나의 판정·구간·메모를 저장한다."""
     assert d["verdict"] in VERDICTS + [""], d
-    s, e = d["start"], d["end"]
-    assert (s == e == "") or 0 <= float(s) < float(e), d  # 구간은 비우거나 시작 < 끝
+    s, e = d["start"], d["end"]  # 구간이 여러 개면 "1.0;3.2"처럼 ;로 잇는다
+    assert s.count(";") == e.count(";"), d
+    assert (s == e == "") or all(0 <= float(a) < float(b) for a, b in zip(s.split(";"), e.split(";"))), d
     r = results()
     r.loc[r["file"] == d["file"], ["verdict", "start_sec", "end_sec", "note"]] = [d["verdict"], s, e, d["note"]]
     r.to_csv(OUT, index=False, encoding="utf-8-sig")
