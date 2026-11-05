@@ -24,6 +24,7 @@ OUT = ROOT / "data" / f"tremor_{VER}"
 CODEC = "--codec" in sys.argv
 SYN_KINDS = ["tremor_v1", "normal_energy", "slow_normal", "prolongation", "world_resynth_normal"]
 TREMOR2 = SYN2.parent / "tremor"
+PART = 2000  # 조각을 이만큼 모을 때마다 디스크에 내린다
 
 
 def table():
@@ -101,7 +102,15 @@ def load_compressed(path, cfg):
 
 def build(clips, cfg, out, codec):
     """클립마다 조각 로그-멜을 만들고, 배열과 조각 목록을 저장한 뒤 개수를 출력한다. 음량을 잴 수 없는 조각은 건너뛴다."""
-    rows, mels = [], []
+    rows, mels, parts = [], [], []
+
+    def flush():
+        """모인 조각을 디스크에 내려 메모리를 비운다(합성 v2까지 넣은 조각을 한꺼번에 들고 있으면 8GB 컴퓨터에서 멈춘다)."""
+        if mels:
+            parts.append(out.with_name(f"{out.name}_part{len(parts)}.npy"))
+            np.save(parts[-1], np.stack(mels))
+            mels.clear()
+
     for i, row in clips.iterrows():
         train = row["slot"] == "train"
         versions = [(0, audio_prep.load(row["path"], cfg))]
@@ -109,8 +118,8 @@ def build(clips, cfg, out, codec):
             versions.append((1, load_compressed(row["path"], cfg)))
         for c, y in versions:
             st = audio_prep.starts(y, cfg, TRAIN_HOP if train else cfg["judge_hop_sec"])
-            # 지인·합성 v2 작아짐은 문장 끝에서 작아지므로 끝 조각만 '있음'
-            if train and row["y"] == 1 and row["label"] == "energy" and row["origin"] in ("friend", "syn2"):
+            # 지인·합성 v2 작아짐은 문장 끝에서 작아지므로 끝 조각만 '있음'(처음부터 작아지는 강한 판은 v1처럼 모든 조각)
+            if train and row["y"] == 1 and row["label"] == "energy" and row["origin"] in ("friend", "syn2") and row["kind"] != "syn2_fade_strong":
                 st = st[-1:]
             span = row.get("span_s")
             if train and row["y"] == 1 and isinstance(span, str) and span:  # 표시한 떨림 구간(여러 개면 ;로 구분)을 담은 조각만 '있음'
@@ -121,12 +130,27 @@ def build(clips, cfg, out, codec):
                 if mel is not None:
                     mels.append(mel.astype(np.float16))
                     rows.append({"clip": i, "start_sec": s, "codec": c})
+        if len(mels) >= PART:
+            flush()
         if i % 200 == 0:
             print(f"{i}/{len(clips)}", file=sys.stderr)
+    flush()
 
     keep = ["file", "source", "origin", "kind", "label", "sentence", "group", "slot", "y"]
     windows = pd.DataFrame(rows).join(clips[keep], on="clip")
-    np.savez_compressed(out.with_suffix(".npz"), X=np.stack(mels), y=windows["y"].to_numpy(np.int8))
+    # 나눠 저장한 조각을 디스크 위 배열(memmap)로 이어 붙여 저장한다. 메모리에는 한 덩어리씩만 올라간다
+    tmp = out.with_name(out.name + "_all.npy")
+    X = np.lib.format.open_memmap(tmp, mode="w+", dtype=np.float16, shape=(len(rows), *np.load(parts[0], mmap_mode="r").shape[1:]))
+    k = 0
+    for p in parts:
+        part = np.load(p)
+        X[k:k + len(part)] = part
+        k += len(part)
+    assert k == len(rows)
+    np.savez_compressed(out.with_suffix(".npz"), X=X, y=windows["y"].to_numpy(np.int8))
+    del X, part
+    for p in [*parts, tmp]:
+        p.unlink()
     windows.to_csv(out.with_name(out.name + "_windows.csv"), index=False, encoding="utf-8-sig")
     print("클립 수\n", pd.crosstab([clips["source"], clips["label"], clips["y"]], clips["slot"]))
     print("조각 수\n", pd.crosstab([windows["source"], windows["y"], windows["codec"]], windows["slot"]))
