@@ -14,7 +14,7 @@ import numpy as np
 import pandas as pd
 
 import audio_prep
-from build_prolongation_set import SYN2, TOL, TRAIN_HOP, friend_clips, rel, syn2_clips
+from build_prolongation_set import SYN2, TOL, TRAIN_HOP, flush, friend_clips, rel, save_parts, syn2_clips
 from make_split import group_of
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -90,6 +90,13 @@ def in_span(starts, a, b, win):
     return [s for s in starts if (s <= a + TOL and s + win >= b - TOL) or (s >= a - TOL and s + win <= b + TOL)]
 
 
+def fade_window_y(row, s, win):
+    """긴 답변 작아짐판의 조각 정답: 알고 있는 작아짐 곡선으로 조각 안에서 줄어든 크기를 재서 6 dB 이상이면 1, 2 dB 미만이면 0, 그 사이는 None(애매해서 뺌)."""
+    g = lambda t: -row["depth_db"] * (1 - np.cos(np.pi * np.clip((t - row["fade_s"]) / (row["fade_e"] - row["fade_s"]), 0, 1))) / 2
+    drop = g(s) - g(s + win)
+    return 1 if drop >= 6 else 0 if drop < 2 else None
+
+
 def load_compressed(path, cfg):
     """유튜브처럼 22.05kHz·AAC 64kbps로 압축했다 푼 소리를 손질해 읽는다."""
     with tempfile.TemporaryDirectory() as d:
@@ -103,14 +110,6 @@ def load_compressed(path, cfg):
 def build(clips, cfg, out, codec):
     """클립마다 조각 로그-멜을 만들고, 배열과 조각 목록을 저장한 뒤 개수를 출력한다. 음량을 잴 수 없는 조각은 건너뛴다."""
     rows, mels, parts = [], [], []
-
-    def flush():
-        """모인 조각을 디스크에 내려 메모리를 비운다(합성 v2까지 넣은 조각을 한꺼번에 들고 있으면 8GB 컴퓨터에서 멈춘다)."""
-        if mels:
-            parts.append(out.with_name(f"{out.name}_part{len(parts)}.npy"))
-            np.save(parts[-1], np.stack(mels))
-            mels.clear()
-
     for i, row in clips.iterrows():
         train = row["slot"] == "train"
         versions = [(0, audio_prep.load(row["path"], cfg))]
@@ -118,39 +117,32 @@ def build(clips, cfg, out, codec):
             versions.append((1, load_compressed(row["path"], cfg)))
         for c, y in versions:
             st = audio_prep.starts(y, cfg, TRAIN_HOP if train else cfg["judge_hop_sec"])
-            # 지인·합성 v2 작아짐은 문장 끝에서 작아지므로 끝 조각만 '있음'(처음부터 작아지는 강한 판은 v1처럼 모든 조각)
-            if train and row["y"] == 1 and row["label"] == "energy" and row["origin"] in ("friend", "syn2") and row["kind"] != "syn2_fade_strong":
+            # 지인·합성 v2 작아짐은 문장 끝에서 작아지므로 끝 조각만 '있음'(처음부터 작아지는 강한 판은 v1처럼 모든 조각, 긴 답변은 조각마다 계산)
+            if (train and row["y"] == 1 and row["label"] == "energy" and row["origin"] in ("friend", "syn2")
+                    and row["kind"] not in ("syn2_fade_strong", "syn2_long_fade")):
                 st = st[-1:]
             span = row.get("span_s")
             if train and row["y"] == 1 and isinstance(span, str) and span:  # 표시한 떨림 구간(여러 개면 ;로 구분)을 담은 조각만 '있음'
                 pairs = zip(span.split(";"), row["span_e"].split(";"))
                 st = sorted({x for a, b in pairs for x in in_span(st, float(a), float(b), cfg["win_sec"])})
             for s in st:
+                yw = fade_window_y(row, s, cfg["win_sec"]) if row["kind"] == "syn2_long_fade" else row["y"]
+                if yw is None:
+                    continue
                 mel = audio_prep.logmel(y, s, cfg)
                 if mel is not None:
                     mels.append(mel.astype(np.float16))
-                    rows.append({"clip": i, "start_sec": s, "codec": c})
+                    rows.append({"clip": i, "start_sec": s, "codec": c, "yw": yw})
         if len(mels) >= PART:
-            flush()
+            flush(mels, parts, out)
         if i % 200 == 0:
             print(f"{i}/{len(clips)}", file=sys.stderr)
-    flush()
+    flush(mels, parts, out)
 
     keep = ["file", "source", "origin", "kind", "label", "sentence", "group", "slot", "y"]
     windows = pd.DataFrame(rows).join(clips[keep], on="clip")
-    # 나눠 저장한 조각을 디스크 위 배열(memmap)로 이어 붙여 저장한다. 메모리에는 한 덩어리씩만 올라간다
-    tmp = out.with_name(out.name + "_all.npy")
-    X = np.lib.format.open_memmap(tmp, mode="w+", dtype=np.float16, shape=(len(rows), *np.load(parts[0], mmap_mode="r").shape[1:]))
-    k = 0
-    for p in parts:
-        part = np.load(p)
-        X[k:k + len(part)] = part
-        k += len(part)
-    assert k == len(rows)
-    np.savez_compressed(out.with_suffix(".npz"), X=X, y=windows["y"].to_numpy(np.int8))
-    del X, part
-    for p in [*parts, tmp]:
-        p.unlink()
+    windows["y"] = windows.pop("yw").astype(int)  # 조각 정답(긴 답변 작아짐판만 클립 정답과 다를 수 있다)
+    save_parts(parts, len(rows), out, windows["y"].to_numpy(np.int8))
     windows.to_csv(out.with_name(out.name + "_windows.csv"), index=False, encoding="utf-8-sig")
     print("클립 수\n", pd.crosstab([clips["source"], clips["label"], clips["y"]], clips["slot"]))
     print("조각 수\n", pd.crosstab([windows["source"], windows["y"], windows["codec"]], windows["slot"]))

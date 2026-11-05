@@ -14,11 +14,13 @@ from build_prolongation_set import SYN2, syn2_clips, with_friend
 from build_tremor_set import ROOT, build, table
 
 STRONG = "strong" in sys.argv
+LONG = "long" in sys.argv  # 합성 v2 대신 3문장을 이어 붙인 긴 답변(energy_long)을 넣는다
 FADE2 = SYN2.parent / ("energy_strong" if STRONG else "energy")
+FADE_LONG = SYN2.parent / "energy_long"
 
 CFG = json.loads((ROOT / "configs" / "energy.json").read_text(encoding="utf-8"))
 VER = sys.argv[1] if len(sys.argv) > 1 else "v1"
-OUT = ROOT / "data" / f"energy_{VER}{'_strong' if STRONG else ''}"
+OUT = ROOT / "data" / f"energy_{VER}{'_strong' if STRONG else ''}{'_long' if LONG else ''}"
 SYN_KINDS = ["energy_fade_out", "normal_energy", "slow_normal", "prolongation", "tremor_v1"]
 # 커지는 클립(en_10)과 들쭉날쭉한 긴 클립(en_30~40)은 v1에서 쓰지 않는다
 LEFT_OUT = {"energy/en_10.wav", *(f"energy/en_{i}.wav" for i in range(30, 41))}
@@ -41,7 +43,9 @@ def pick_clips():
     clips = pd.concat([real, syn])
     if VER == "v2":
         clips = with_friend(clips)
-        if (FADE2 / "manifest.csv").exists():
+        if LONG:
+            clips = pd.concat([clips, long_clips()])
+        elif (FADE2 / "manifest.csv").exists():
             clips = pd.concat([clips, syn2_energy()])
     clips["y"] = (clips["label"] == "energy").astype(int)
     assert clips["slot"].notna().all()
@@ -57,6 +61,15 @@ def syn2_energy():
     return pd.concat([s, f.assign(file="syn2e/" + f["file"], path=f["file"].map(lambda x: str(FADE2 / "audio" / x)),
                                   source="synthetic", origin="syn2", kind="syn2_fade_strong" if STRONG else "syn2_fade", label="energy",
                                   sentence=f["sentence_id"], variant="", slot="train")])
+
+
+def long_clips():
+    """이어 붙인 긴 답변의 작아짐판·그대로판 짝을 공부용으로 붙인다. 조각 정답은 build가 작아짐 곡선으로 조각마다 매긴다."""
+    m = pd.read_csv(FADE_LONG / "manifest.csv", encoding="utf-8-sig")
+    pairs = [m.assign(file="syn2l/" + m["stem"] + f"__{k}.wav", path=m["stem"].map(lambda s, k=k: str(FADE_LONG / "audio" / f"{s}__{k}.wav")),
+                      kind=f"syn2_long_{k}", label="energy" if k == "fade" else "normal") for k in ("fade", "flat")]
+    return pd.concat(pairs).assign(source="synthetic", origin="syn2long", group=lambda d: "syn2long:" + d["stem"],
+                                   sentence="", variant="", slot="train")
 
 
 if __name__ == "__main__":

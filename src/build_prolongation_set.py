@@ -51,7 +51,8 @@ def pick_clips():
     if VER == "v2":
         clips = with_friend(clips)
         if (SYN2 / "manifest.csv").exists():
-            clips = pd.concat([clips, syn2_clips()])
+            s2 = syn2_clips()
+            clips = pd.concat([clips, s2, syn2_long(s2)])
     clips["y"] = (clips["label"] == "prolongation").astype(int)
     clips["variant"] = np.where(clips["kind"] == "prolongation", clips["path"].str[-5], "")  # 합성 연장 B/C
     assert clips["slot"].notna().all()
@@ -110,6 +111,67 @@ def positive_starts(row, all_starts, marks):
     return all_starts  # sent_05: 가운데라 모든 조각에 들어간다
 
 
+def syn2_long(s2):
+    """같은 목소리의 합성 v2 세트 3개를 이어 붙인 긴 답변 목록: 보통·보통·보통(아님)과 보통·연장·보통(가운데만 연장).
+    실제 답변처럼 문장 경계와 연장이 3초 조각 어디에나 걸리게 하려는 것이다. 소리는 build에서 경로(|로 구분)를 이어 붙여 만든다."""
+    rows = []
+    for voice, g in s2.groupby("voice_name"):
+        sets = sorted(g["group"].unique())
+        for k in range(0, len(sets) - 2, 3):
+            part = lambda grp, kind: g[(g["group"] == grp) & (g["kind"] == kind)].iloc[0]
+            a, c = part(sets[k], "syn2_normal"), part(sets[k + 2], "syn2_normal")
+            for mid, label in [("syn2_normal", "normal"), ("syn2_prolong", "prolongation")]:
+                b = part(sets[k + 1], mid)
+                rows.append({"file": f"syn2long/{voice}__{k}__{label}", "path": "|".join([a["path"], b["path"], c["path"]]),
+                             "source": "synthetic", "origin": "syn2long", "kind": f"syn2_long_{label}", "label": label,
+                             "variant": "", "sentence": "", "group": f"syn2long:{voice}__{k}", "slot": "train",
+                             "span_s": b["span_s"] if label == "prolongation" else np.nan, "span_e": b["span_e"] if label == "prolongation" else np.nan})
+    return pd.DataFrame(rows)
+
+
+def load_long(row):
+    """긴 답변 소리(문장 사이 0.4초 쉼)와, 가운데 문장 연장 구간의 이어 붙인 뒤 시각(없으면 None)."""
+    ys = [audio_prep.load(p, CFG) for p in row["path"].split("|")]
+    gap = np.zeros(int(0.4 * CFG["sr"]), np.float32)
+    off = (len(ys[0]) + len(gap)) / CFG["sr"]
+    span = (off + row["span_s"], off + row["span_e"]) if pd.notna(row["span_s"]) else None
+    return np.concatenate([ys[0], gap, ys[1], gap, ys[2]]), span
+
+
+def long_window_y(span, s):
+    """긴 답변 조각 정답: 연장 구간을 통째로 담으면 1, 연장 구간과 전혀 안 겹치면 0, 반쯤 걸치면 None(애매해서 뺌)."""
+    win = CFG["win_sec"]
+    if span is None or s + win <= span[0] or s >= span[1]:
+        return 0
+    return 1 if s <= span[0] + TOL and s + win >= span[1] - TOL else None
+
+
+def flush(mels, parts, out):
+    """모인 조각을 디스크에 내려 메모리를 비운다(조각을 한꺼번에 들고 있으면 8GB 컴퓨터에서 멈춘다)."""
+    if mels:
+        parts.append(out.with_name(f"{out.name}_part{len(parts)}.npy"))
+        np.save(parts[-1], np.stack(mels))
+        mels.clear()
+
+
+def save_parts(parts, n, out, y):
+    """나눠 저장한 조각을 디스크 위 배열(memmap)로 이어 붙여 npz로 저장한다. 메모리에는 한 덩어리씩만 올라가고,
+    새 파일을 다 쓴 뒤에 바꿔 넣어서 저장 중에 멈춰도 원래 파일은 남는다."""
+    tmp, new = out.with_name(out.name + "_all.npy"), out.with_name(out.name + "_new.npz")
+    X = np.lib.format.open_memmap(tmp, mode="w+", dtype=np.float16, shape=(n, *np.load(parts[0], mmap_mode="r").shape[1:]))
+    k = 0
+    for p in parts:
+        part = np.load(p)
+        X[k:k + len(part)] = part
+        k += len(part)
+    assert k == n
+    np.savez_compressed(new, X=X, y=y)
+    del X, part
+    new.replace(out.with_suffix(".npz"))
+    for p in [*parts, tmp]:
+        p.unlink()
+
+
 def main():
     """클립을 골라 조각마다 로그-멜을 만들고, 배열과 조각 목록을 저장한 뒤 개수를 출력한다."""
     clips = pick_clips()
@@ -119,8 +181,18 @@ def main():
         if "span_s" in clips:
             s2 = clips[(clips["origin"] == "syn2") & (clips["y"] == 1)]
             marks = pd.concat([marks, pd.DataFrame({"file": s2["file"], "start_sec": s2["span_s"], "end_sec": s2["span_e"]})])
-    rows, mels = [], []
+    rows, mels, parts = [], [], []
     for i, row in clips.iterrows():
+        if len(mels) >= 2000:
+            flush(mels, parts, OUT)
+        if row["origin"] == "syn2long":  # 긴 답변: 조각마다 가운데 문장의 연장 구간을 담았는지로 정답을 매긴다
+            y, span = load_long(row)
+            for s in audio_prep.starts(y, CFG, TRAIN_HOP):
+                yw = long_window_y(span, s)
+                if yw is not None:
+                    mels.append(audio_prep.logmel(y, s, CFG).astype(np.float16))
+                    rows.append({"clip": i, "start_sec": s, "yw": yw})
+            continue
         y = audio_prep.load(row["path"], CFG)
         train = row["slot"] == "train"
         st = audio_prep.starts(y, CFG, TRAIN_HOP if train else CFG["judge_hop_sec"])
@@ -129,13 +201,15 @@ def main():
             assert st, f"연장 조각이 없음: {row['file']}"
         for s in st:
             mels.append(audio_prep.logmel(y, s, CFG).astype(np.float16))
-            rows.append({"clip": i, "start_sec": s})
+            rows.append({"clip": i, "start_sec": s, "yw": row["y"]})
         if i % 200 == 0:
             print(f"{i}/{len(clips)}", file=sys.stderr)
 
     keep = ["file", "source", "origin", "kind", "label", "variant", "sentence", "group", "slot", "y"]
     windows = pd.DataFrame(rows).join(clips[keep], on="clip")
-    np.savez_compressed(OUT.with_suffix(".npz"), X=np.stack(mels), y=windows["y"].to_numpy(np.int8))
+    windows["y"] = windows.pop("yw").astype(int)  # 조각 정답(긴 답변만 클립 정답과 다를 수 있다)
+    flush(mels, parts, OUT)
+    save_parts(parts, len(rows), OUT, windows["y"].to_numpy(np.int8))
     windows.to_csv(OUT.with_name(OUT.name + "_windows.csv"), index=False, encoding="utf-8-sig")
     print("클립 수\n", pd.crosstab([clips["source"], clips["y"]], clips["slot"]))
     print("조각 수\n", pd.crosstab([windows["source"], windows["y"]], windows["slot"]))
