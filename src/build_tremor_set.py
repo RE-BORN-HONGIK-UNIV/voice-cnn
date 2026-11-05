@@ -5,6 +5,7 @@ v2는 다시 듣기(labels/tremor_relisten.csv) 결과로 떨림을 고르고 �
 합성 v2 떨림판이 Drive에 있으면 같은 목소리·문장의 재합성·보통·천천히·연장판과 한 세트로 공부용에 넣는다. 사용: python src/build_tremor_set.py v2 --codec
 """
 import json
+import random
 import subprocess
 import sys
 import tempfile
@@ -70,8 +71,40 @@ def with_relisten(clips):
     music = r.index[r["note"].str.contains("배경음악")]
     clips = clips[~(clips["file"].isin(music) & (clips["slot"] == "train"))]
     clips = clips.assign(span_s=clips["file"].map(r["start_sec"]), span_e=clips["file"].map(r["end_sec"]))
-    clips = pd.concat([clips, friend_clips()])
+    clips = pd.concat([clips, friend_clips(), youtube_tremor(), youtube_negatives()])
     return pd.concat([clips, syn2_tremor()]) if (TREMOR2 / "manifest.csv").exists() else clips
+
+
+def youtube_tremor():
+    """손으로 고른 유튜브 떨림(수상 소감·은퇴 회견)을 사람 단위로 시험지(약 16개)·검증(약 10개)·공부용에 나눠 붙인다.
+    떨림 시험지가 6개뿐이라 새 사람으로 시험지부터 채운다. 같은 방송 소리의 '아님'(youtube_negatives)이 함께 들어가므로 배경 소음 클립도 쓴다."""
+    d = pd.read_csv(ROOT / "labels" / "tremor_youtube.csv", encoding="utf-8-sig", dtype=str).fillna("")
+    d = d[(d["verdict"] == "떨림") & ~d["note"].str.contains("기존데이터")]  # 기존 데이터와 같은 사람이면 자리를 맞출 수 없어 뺀다
+    person = d["file"].str[5:16].replace({"K-YUIn3Ms3k": "GFQKD-5yhmU"})  # 이광수 영상 둘은 한 사람
+    order = sorted(person.unique())
+    random.Random(42).shuffle(order)
+    slot, n = {}, {"test": 0, "val": 0, "train": 0}
+    for p in order:
+        s = "test" if n["test"] < 16 else "val" if n["val"] < 10 else "train"
+        slot[p] = s
+        n[s] += int((person == p).sum())
+    d = d.assign(slot=person.map(slot), group="ytperson:" + person, path=d["file"].map(lambda f: str(ROOT / "data" / "yt_tremor" / f)),
+                 source="real", origin="youtube", kind="yt_tremor", label="tremor", sentence="", variant="",
+                 span_s=d["start_sec"], span_e=d["end_sec"])
+    return d
+
+
+def youtube_negatives():
+    """유튜브 후보 중 다시 들어 '확실히 아님'으로 고른 조각(시상식·인터뷰의 떨리지 않는 말소리, 진행자 포함)을 '아님'으로 붙인다.
+    방송 소리 안에서도 떨림과 아님을 가르게 해서 "방송 녹음 = 떨림" 지름길을 막는다. 영상 단위로 공부용 1/2·검증 1/4·시험지 1/4."""
+    d = pd.read_csv(ROOT / "labels" / "tremor_youtube_neg.csv", encoding="utf-8-sig", dtype=str).fillna("")
+    d = d[d["verdict"] == "확실히 아님"]
+    vid = d["file"].str[5:16]
+    order = sorted(vid.unique())
+    random.Random(7).shuffle(order)
+    slot = {v: ("train", "train", "val", "test")[i % 4] for i, v in enumerate(order)}
+    return d.assign(slot=vid.map(slot), group="ytneg:" + vid, path=d["file"].map(lambda f: str(ROOT / "data" / "yt_tremor" / f)),
+                    source="real", origin="youtube", kind="yt_normal", label="normal", sentence="", variant="")
 
 
 def syn2_tremor():
