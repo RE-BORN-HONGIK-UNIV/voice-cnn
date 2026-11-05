@@ -1,5 +1,5 @@
 """목록 표(data/manifest.csv)의 파일을 묶음으로 묶고, 묶음마다 공부용/검증용/시험지 자리를 정해 splits/split_v1.csv에 고정한다.
-규칙은 .scratch/stage1-cnn-v1/issues/05-split-rules.md를 따른다. 한 번 만든 표는 덮어쓰지 않는다.
+같은 사람·같은 영상은 한 자리에만 들어가게 묶어서 나눈다. 한 번 만든 표는 덮어쓰지 않는다.
 """
 import random
 import sys
