@@ -1,6 +1,8 @@
 """실제 떨림 클립을 다시 듣고 판정하는 페이지를 내 컴퓨터에서 띄운다(python src/review_tremor.py → 브라우저가 열림).
 그림은 멜(위) + 음높이 곡선(아래)이고, 흰 점선은 컴퓨터가 추정한 떨림 구간이다. 판정과 구간은 누를 때마다 labels/tremor_relisten.csv에 저장한다.
 python src/review_tremor.py cand 는 유튜브 떨림 후보(find_tremor_youtube.py 결과)를 같은 화면으로 판정해 labels/tremor_youtube.csv에 저장한다.
+python src/review_tremor.py neg 는 유튜브 후보 중 '제외'한 조각을 다시 듣고 확실히 떨림이 아닌 것만 골라 labels/tremor_youtube_neg.csv에 저장한다
+(같은 방송 소리 안에서 떨림/아님을 가르게 해서 "방송 녹음 = 떨림" 지름길을 막는 '아님' 재료).
 """
 import json
 import sys
@@ -17,16 +19,24 @@ import matplotlib.pyplot as plt
 
 from build_tremor_set import ROOT, table
 
-CAND = len(sys.argv) > 1 and sys.argv[1] == "cand"
-OUT = ROOT / "labels" / ("tremor_youtube.csv" if CAND else "tremor_relisten.csv")
-FIG = ROOT / "outputs" / "tremor_check" / ("cand" if CAND else "clip")
+MODE = sys.argv[1] if len(sys.argv) > 1 else "real"
+CAND = MODE == "cand"
+OUT = ROOT / "labels" / {"cand": "tremor_youtube.csv", "neg": "tremor_youtube_neg.csv"}.get(MODE, "tremor_relisten.csv")
+FIG = ROOT / "outputs" / "tremor_check" / {"cand": "cand", "neg": "neg"}.get(MODE, "clip")
 PAGE = ROOT / "src" / "review_tremor.html"
 SR, HOP, PORT = 16000, 160, 8766
-VERDICTS = ["떨림", "긴장만", "애매", "제외"]
+VERDICTS = ["떨림", "확실히 아님", "애매", "빼기"] if MODE == "neg" else ["떨림", "긴장만", "애매", "제외"]
 
 
 def clips():
     """실제 떨림 클립 목록(파일·경로·자리·예전 메모). 후보 모드면 유튜브 후보 목록(메모 자리에 제목·주소)."""
+    if MODE == "neg":
+        c = pd.read_csv(ROOT / "data" / "yt_tremor" / "candidates.csv", encoding="utf-8-sig")
+        heard = pd.read_csv(ROOT / "labels" / "tremor_youtube.csv", encoding="utf-8-sig", dtype=str).fillna("")
+        x = heard[heard["verdict"] == "제외"]
+        title = x["file"].map(dict(zip(c["file"], c["title"]))).fillna("")
+        return x.assign(path=x["file"].map(lambda f: str(ROOT / "data" / "yt_tremor" / f)), slot="유튜브 아님 후보",
+                        old_note=title + " · 처음 메모: " + x["note"]).reset_index(drop=True)
     if CAND:
         c = pd.read_csv(ROOT / "data" / "yt_tremor" / "candidates.csv", encoding="utf-8-sig")
         return c.assign(slot="유튜브 후보", old_note=c["title"] + " · " + c["url"])
@@ -114,7 +124,8 @@ class Handler(BaseHTTPRequestHandler):
         idx = p.rsplit("/", 1)[-1]
         ok = idx.isdigit() and int(idx) < len(c)
         if p == "/":
-            self.send(PAGE.read_bytes(), "text/html; charset=utf-8")
+            page = PAGE.read_text(encoding="utf-8").replace('const V = ["떨림", "긴장만", "애매", "제외"];', f"const V = {json.dumps(VERDICTS, ensure_ascii=False)};")
+            self.send(page.encode(), "text/html; charset=utf-8")
         elif p == "/data":
             r = results().set_index("file")
             data = []
