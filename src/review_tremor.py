@@ -37,9 +37,12 @@ def clips():
 
 
 def results():
-    """판정 표를 읽는다. 없으면 빈 표를 만든다."""
-    if not OUT.exists():
-        pd.DataFrame({"file": clips()["file"], "verdict": "", "start_sec": "", "end_sec": "", "note": ""}).to_csv(OUT, index=False, encoding="utf-8-sig")
+    """판정 표를 읽는다. 없거나 목록에 새 클립이 생겼으면(유튜브 후보를 다시 찾은 경우) 빈 줄을 더한다. 예전 판정은 그대로 둔다."""
+    old = pd.read_csv(OUT, encoding="utf-8-sig", dtype=str).fillna("") if OUT.exists() else pd.DataFrame(columns=["file"])
+    new = clips()["file"][~clips()["file"].isin(old["file"])]
+    if len(new) or not OUT.exists():
+        empty = pd.DataFrame({"file": new, "verdict": "", "start_sec": "", "end_sec": "", "note": ""})
+        pd.concat([old, empty]).fillna("").to_csv(OUT, index=False, encoding="utf-8-sig")
     return pd.read_csv(OUT, encoding="utf-8-sig", dtype=str).fillna("")
 
 

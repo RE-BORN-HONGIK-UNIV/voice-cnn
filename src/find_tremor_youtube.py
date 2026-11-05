@@ -1,7 +1,9 @@
 """유튜브에서 떨림 후보 구간을 찾는다: 검색어로 영상을 찾아 앞부분 소리만 받고, 음높이 잔물결이 센 5초 구간을 골라 잘라 둔다.
 고른 구간은 review_tremor.py cand로 듣고 판정한다. 이미 데이터에 쓴 영상은 건너뛴다.
-사용: python src/find_tremor_youtube.py
+사용: python src/find_tremor_youtube.py          (검색해서 자동 후보)
+      python src/find_tremor_youtube.py ranges   (labels/tremor_youtube_videos.csv에 손으로 적은 구간을 8초씩 잘라 후보로)
 """
+import re
 import subprocess
 import sys
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
@@ -20,6 +22,7 @@ QUERIES = ["수상소감 눈물", "수상소감 울먹", "연기대상 수상소
 NOT_SPEECH = ["방법", "극복", "how to", "강의", "꿀팁", "해결", "스피치", "발성", "노래", "lyrics", "mv"]  # 제목에 있으면 강의·노래라 뺀다
 PER_QUERY, HEAD_SEC, MAX_DUR = 8, 180, 1800  # 검색어당 영상 수, 받을 앞부분(초), 너무 긴 영상(방송 전체)은 뺀다
 SR, HOP, SEG, PER_VIDEO, KEEP = 16000, 160, 5.0, 3, 90
+CHUNK = 8.0  # 손으로 고른 긴 구간을 이만큼씩 잘라 확인한다
 YT = ["--js-runtimes", "node", "--no-update"]  # 요즘 유튜브는 JS 실행기가 있어야 소리 주소를 풀 수 있다
 
 
@@ -41,9 +44,9 @@ def search():
     return pd.DataFrame(rows).drop_duplicates("video")
 
 
-def download(vid):
-    """영상 앞부분 소리만 받아 16 kHz 모노 wav로 저장한다. 실패하면 None."""
-    wav = OUT / "audio" / f"{vid}.wav"
+def download(vid, full=False):
+    """영상 소리를 받아 16 kHz 모노 wav로 저장한다(full이 아니면 앞부분만). 실패하면 None."""
+    wav = OUT / "audio" / f"{vid}{'_full' if full else ''}.wav"
     if not wav.exists():
         tmp = OUT / "audio" / f"{vid}.tmp"
         # 구간만 받기(--download-sections)는 유튜브가 403으로 막아서 통째로 받고 ffmpeg로 앞부분만 남긴다
@@ -51,9 +54,48 @@ def download(vid):
                         f"https://www.youtube.com/watch?v={vid}"], capture_output=True)
         if not tmp.exists():
             return None
-        subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(tmp), "-t", str(HEAD_SEC), "-ac", "1", "-ar", str(SR), str(wav)])
+        head = [] if full else ["-t", str(HEAD_SEC)]
+        subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(tmp), *head, "-ac", "1", "-ar", str(SR), str(wav)])
         tmp.unlink()
     return wav if wav.exists() else None
+
+
+def to_sec(t):
+    """'1:23'·'00:01:00'·'1분'·'2분40초'·'2분13'·'57초'를 초로 바꾼다. 비었거나 '끝'이면 None."""
+    t = t.strip().replace(" ", "")
+    if not t or t.startswith("끝"):
+        return None
+    if ":" in t:
+        return sum(float(x) * 60 ** i for i, x in enumerate(reversed(t.split(":"))))
+    m = re.fullmatch(r"(?:(\d+)분)?(\d+)?초?", t)
+    assert m, t
+    return int(m[1] or 0) * 60 + int(m[2] or 0)
+
+
+def from_ranges():
+    """영상 목록 표에 손으로 적은 구간(예: 1분~2분40초; 3:10-끝)을 8초씩 잘라 확인 후보(candidates.csv)로 만든다."""
+    v = pd.read_csv(ROOT / "labels" / "tremor_youtube_videos.csv", encoding="utf-8-sig", dtype=str).fillna("")
+    rows = []
+    for _, r in v.iterrows():
+        cols = [c for c in v.columns if c.startswith("구간") or c == "이미 후보로 들어봄"]  # 엑셀에서 옆 칸에 적힌 경우도 읽는다
+        text = next((r[c] for c in cols if re.search(r"\d.*[~\-]", r[c])), "")
+        if not text:
+            continue
+        vid = re.search(r"v=([\w-]{11})", r["링크"])[1]
+        wav = download(vid, full=True)
+        assert wav, f"받기 실패: {r['링크']}"
+        y, _ = librosa.load(wav, sr=SR)
+        for part in text.split(";"):
+            a, b = re.split(r"[~\-]", part, maxsplit=1)
+            a, b = to_sec(a) or 0.0, to_sec(b) or len(y) / SR
+            for s in np.arange(a, b - 3, CHUNK):  # 3초보다 짧은 끝 조각은 버린다
+                f = OUT / "cand" / f"{vid}_{s:06.1f}.wav"
+                sf.write(f, y[int(s * SR):int(min(s + CHUNK, b) * SR)], SR)
+                rows.append({"video": vid, "title": r["제목"], "query": "손으로 고른 구간", "start": round(float(s), 1), "score": "",
+                             "file": f"cand/{f.name}", "path": str(f), "url": f"https://www.youtube.com/watch?v={vid}&t={int(s)}"})
+        print(f"{r['번호']}. {r['제목'][:30]} → {text}", flush=True)
+    pd.DataFrame(rows).to_csv(OUT / "candidates.csv", index=False, encoding="utf-8-sig")
+    print(f"후보 {len(rows)}개 → {OUT / 'candidates.csv'}")
 
 
 def segment_scores(wav):
@@ -110,4 +152,6 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    assert to_sec("1분") == 60 and to_sec("2분40초") == 160 and to_sec("2분13") == 133 and to_sec("57초") == 57
+    assert to_sec("00:01:00") == 60 and to_sec("1:23") == 83 and to_sec("끝까지") is None
+    from_ranges() if "ranges" in sys.argv else main()
