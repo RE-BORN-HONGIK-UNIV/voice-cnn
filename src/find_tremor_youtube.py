@@ -14,22 +14,29 @@ import soundfile as sf
 
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "data" / "yt_tremor"
-QUERIES = ["발표 목소리 떨림", "면접 긴장 목소리 떨려", "수상소감 울먹", "떨리는 목소리 인터뷰", "울먹이며 인터뷰",
-           "긴장한 목소리 발표 실수", "청문회 떨리는 목소리", "눈물의 소감 목소리 떨림"]
+# 강의·팁 영상에는 떨리는 목소리가 없어서, 감정이 북받친 수상 소감·운동선수 인터뷰 위주로 찾는다
+QUERIES = ["수상소감 눈물", "수상소감 울먹", "연기대상 수상소감 눈물", "연예대상 수상소감 울컥", "신인상 수상소감 떨리는",
+           "가요대상 수상소감 울음", "금메달 인터뷰 눈물", "올림픽 인터뷰 울먹", "국가대표 인터뷰 울컥", "은퇴 기자회견 눈물"]
+NOT_SPEECH = ["방법", "극복", "how to", "강의", "꿀팁", "해결", "스피치", "발성", "노래", "lyrics", "mv"]  # 제목에 있으면 강의·노래라 뺀다
 PER_QUERY, HEAD_SEC, MAX_DUR = 8, 180, 1800  # 검색어당 영상 수, 받을 앞부분(초), 너무 긴 영상(방송 전체)은 뺀다
-SR, HOP, SEG, PER_VIDEO, KEEP = 16000, 160, 5.0, 2, 60
+SR, HOP, SEG, PER_VIDEO, KEEP = 16000, 160, 5.0, 3, 90
+YT = ["--js-runtimes", "node", "--no-update"]  # 요즘 유튜브는 JS 실행기가 있어야 소리 주소를 풀 수 있다
 
 
 def search():
-    """검색어마다 영상 id·제목을 모은다(이미 쓴 영상과 너무 긴 영상은 뺀다)."""
+    """검색어마다 영상 id·제목을 모은다(이미 쓴 영상·이미 들어 본 후보 영상·너무 긴 영상·강의/노래는 뺀다)."""
     used = set(pd.read_csv(ROOT / "data" / "manifest.csv")["video"].dropna())
+    heard = ROOT / "labels" / "tremor_youtube.csv"
+    if heard.exists():
+        used |= {Path(f).stem[:11] for f in pd.read_csv(heard, encoding="utf-8-sig")["file"]}  # 후보 파일 이름 앞 11자 = 영상 id
     rows = []
     for q in QUERIES:
-        out = subprocess.run([sys.executable, "-m", "yt_dlp", "--flat-playlist", "--print", "%(id)s\t%(duration)s\t%(title)s",
+        out = subprocess.run([sys.executable, "-m", "yt_dlp", *YT, "--flat-playlist", "--print", "%(id)s\t%(duration)s\t%(title)s",
                               f"ytsearch{PER_QUERY}:{q}"], capture_output=True, text=True, encoding="utf-8").stdout
         for line in out.splitlines():
             vid, dur, title = line.split("\t", 2)
-            if vid not in used and dur not in ("NA", "None") and float(dur) <= MAX_DUR:
+            lecture = any(w in title.lower() for w in NOT_SPEECH)
+            if vid not in used and not lecture and dur not in ("NA", "None") and float(dur) <= MAX_DUR:
                 rows.append({"video": vid, "title": title, "query": q})
     return pd.DataFrame(rows).drop_duplicates("video")
 
@@ -39,11 +46,12 @@ def download(vid):
     wav = OUT / "audio" / f"{vid}.wav"
     if not wav.exists():
         tmp = OUT / "audio" / f"{vid}.tmp"
-        subprocess.run([sys.executable, "-m", "yt_dlp", "-q", "-f", "bestaudio", "--download-sections", f"*0-{HEAD_SEC}",
-                        "-o", str(tmp), f"https://www.youtube.com/watch?v={vid}"], capture_output=True)
+        # 구간만 받기(--download-sections)는 유튜브가 403으로 막아서 통째로 받고 ffmpeg로 앞부분만 남긴다
+        subprocess.run([sys.executable, "-m", "yt_dlp", "-q", *YT, "-f", "bestaudio", "-o", str(tmp),
+                        f"https://www.youtube.com/watch?v={vid}"], capture_output=True)
         if not tmp.exists():
             return None
-        subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(tmp), "-ac", "1", "-ar", str(SR), str(wav)])
+        subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(tmp), "-t", str(HEAD_SEC), "-ac", "1", "-ar", str(SR), str(wav)])
         tmp.unlink()
     return wav if wav.exists() else None
 
@@ -94,7 +102,7 @@ def main():
         ok = list(ex.map(download, vids["video"]))
     vids = vids[[w is not None for w in ok]]
     print(f"받은 영상 {len(vids)}개, 떨림 점수 계산 중", flush=True)
-    with ProcessPoolExecutor(4) as ex:
+    with ProcessPoolExecutor(2) as ex:  # 4개면 다른 작업과 겹칠 때 메모리가 모자랐다
         rows = [r for rs in ex.map(candidates, vids.to_dict("records")) for r in rs]
     cand = pd.DataFrame(rows).sort_values("score", ascending=False).head(KEEP)
     cand.to_csv(OUT / "candidates.csv", index=False, encoding="utf-8-sig")
