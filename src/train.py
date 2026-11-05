@@ -1,7 +1,7 @@
 """라벨 하나의 이진 모델을 시드 3개로 학습하고, 실제 검증 점수가 가장 좋은 모델을 outputs/<label>/에 저장한다.
 시험지는 여기서 열지 않는다(test_model.py).
 사용: python src/train.py prolongation [v1|v2] [all|real|s<배수>|s<배수>v1][_aug]
-  real = 실제만, all = 실제+합성 v1, s4 = 실제+합성 v2를 실제 클립 수의 4배, s4v1 = s4에 합성 v1까지, _aug = SpecAugment 켜기
+  real = 실제만, all = 실제+합성 v1, s4 = 실제+합성 v2를 실제 클립 수의 4배(s5.6처럼 소수도 됨), s4v1 = s4에 합성 v1까지, _aug = SpecAugment 켜기
 """
 import copy
 import json
@@ -118,14 +118,14 @@ def train_mask(win, mix):
         return (tr & real).to_numpy()
     if base == "all":
         return (tr & (real | syn1)).to_numpy()
-    m = re.fullmatch(r"s(\d+)(v1)?", base)
+    m = re.fullmatch(r"s(\d+(?:\.\d+)?)(v1)?", base)
     assert m, mix
     groups = sorted(win.loc[tr & syn2, "group"].unique())
     random.Random(0).shuffle(groups)
     per_set = win.loc[tr & syn2, "clip"].nunique() / len(groups)  # 연장은 3개(연장·보통·천천히), 에너지는 작아짐까지 4개
-    n = round(int(m[1]) * win.loc[tr & real, "clip"].nunique() / per_set)
+    n = round(float(m[1]) * win.loc[tr & real, "clip"].nunique() / per_set)
     if n > len(groups):  # 가진 세트보다 많이 달라면 전부 쓰고 실제 배수를 알린다
-        print(f"합성 v2 세트가 모자라 전부 사용: {len(groups)}/{n}세트 (실제 {int(m[1]) * len(groups) / n:.2f}배)")
+        print(f"합성 v2 세트가 모자라 전부 사용: {len(groups)}/{n}세트 (실제 {float(m[1]) * len(groups) / n:.2f}배)")
     return (tr & (real | win["group"].isin(groups[:n]) | (syn1 & bool(m[2])))).to_numpy()
 
 

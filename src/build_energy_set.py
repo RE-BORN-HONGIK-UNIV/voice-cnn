@@ -3,6 +3,7 @@ v2는 지인 녹음(작아짐 = 있음, 정상·연장 = 아님)을 더하고 �
 재료는 점점 작아지는 목소리만 쓰고, 조각마다 음량을 맞춘다. 자르기·저장은 build_tremor_set.build를 쓴다.
 유튜브가 아닌 공부용 클립의 압축 흉내 판을 항상 더한다(떨림에서 효과가 있었다).
 v2는 합성 v2 작아짐판이 Drive에 있으면 같은 목소리·문장의 보통·천천히·연장판과 한 세트로 공부용에 넣는다(얼마나 쓸지는 train.py가 고른다).
+python src/build_energy_set.py v2 strong 은 말끝만 약하게 작아진 판 대신 처음부터 강하게 작아진 판(energy_strong)을 넣어 data/energy_v2_strong으로 저장한다.
 """
 import json
 import sys
@@ -12,11 +13,12 @@ import pandas as pd
 from build_prolongation_set import SYN2, syn2_clips, with_friend
 from build_tremor_set import ROOT, build, table
 
-FADE2 = SYN2.parent / "energy"
+STRONG = "strong" in sys.argv
+FADE2 = SYN2.parent / ("energy_strong" if STRONG else "energy")
 
 CFG = json.loads((ROOT / "configs" / "energy.json").read_text(encoding="utf-8"))
 VER = sys.argv[1] if len(sys.argv) > 1 else "v1"
-OUT = ROOT / "data" / f"energy_{VER}"
+OUT = ROOT / "data" / f"energy_{VER}{'_strong' if STRONG else ''}"
 SYN_KINDS = ["energy_fade_out", "normal_energy", "slow_normal", "prolongation", "tremor_v1"]
 # 커지는 클립(en_10)과 들쭉날쭉한 긴 클립(en_30~40)은 v1에서 쓰지 않는다
 LEFT_OUT = {"energy/en_10.wav", *(f"energy/en_{i}.wav" for i in range(30, 41))}
@@ -53,7 +55,7 @@ def syn2_energy():
     f["group"] = "syn2:" + f["voice_name"] + "__" + f["sentence_id"]
     f = f[f["group"].isin(s["group"])]
     return pd.concat([s, f.assign(file="syn2e/" + f["file"], path=f["file"].map(lambda x: str(FADE2 / "audio" / x)),
-                                  source="synthetic", origin="syn2", kind="syn2_fade", label="energy",
+                                  source="synthetic", origin="syn2", kind="syn2_fade_strong" if STRONG else "syn2_fade", label="energy",
                                   sentence=f["sentence_id"], variant="", slot="train")])
 
 
