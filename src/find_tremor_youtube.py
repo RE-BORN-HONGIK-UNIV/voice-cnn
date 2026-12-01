@@ -1,7 +1,6 @@
-"""유튜브에서 떨림 후보 구간을 찾는다: 검색어로 영상을 찾아 앞부분 소리만 받고, 음높이 잔물결이 센 5초 구간을 골라 잘라 둔다.
-고른 구간은 review_tremor.py cand로 듣고 판정한다. 이미 데이터에 쓴 영상은 건너뛴다.
-사용: python src/find_tremor_youtube.py          (검색해서 자동 후보)
-      python src/find_tremor_youtube.py ranges   (labels/tremor_youtube_videos.csv에 손으로 적은 구간을 8초씩 잘라 후보로)
+"""유튜브에서 떨림 후보 찾기: 앞부분 소리에서 음높이 잔물결이 센 5초 구간을 잘라 둔다.
+고른 구간은 review_tremor.py cand로 듣고 판정한다.
+사용: python src/find_tremor_youtube.py [ranges]  (ranges = 손으로 적은 구간을 8초씩 자르기)
 """
 import re
 import subprocess

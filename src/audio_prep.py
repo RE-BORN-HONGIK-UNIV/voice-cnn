@@ -38,8 +38,7 @@ def starts(y, cfg, hop_sec):
 
 
 def logmel(y, start, cfg):
-    """start초부터 조각 하나를 잘라(짧으면 뒤를 무음으로 채워) 바닥값을 둔 로그-멜 배열(멜 × 프레임)로 바꾼다.
-    lufs_scope가 window면 조각마다 음량을 맞춘 뒤 무음을 채우고, 음량을 잴 수 없는 조각은 None이다."""
+    """조각 하나를 잘라 로그-멜 배열(멜 × 프레임)로 바꾼다. 조각별 음량 맞추기에서 음량을 잴 수 없으면 None이다."""
     n = int(cfg["win_sec"] * cfg["sr"])
     i = int(round(start * cfg["sr"]))
     chunk = y[i:i + n]

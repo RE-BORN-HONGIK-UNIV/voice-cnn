@@ -1,7 +1,6 @@
-"""라벨 하나의 이진 모델을 시드 3개로 학습하고, 실제 검증 점수가 가장 좋은 모델을 outputs/<label>/에 저장한다.
-시험지는 여기서 열지 않는다(test_model.py).
-사용: python src/train.py prolongation [v1|v2] [all|real|s<배수>|s<배수>v1][_aug]
-  real = 실제만, all = 실제+합성 v1, s4 = 실제+합성 v2를 실제 클립 수의 4배(s5.6처럼 소수도 됨), s4v1 = s4에 합성 v1까지, _aug = SpecAugment 켜기, _nofriend = 지인 녹음 빼기, _long = 이어 붙인 긴 답변 더하기
+"""라벨 하나의 이진 모델을 시드 3개로 학습하고, 실제 검증 점수가 가장 좋은 모델을 저장한다. 시험지는 열지 않는다.
+사용: python src/train.py prolongation [v1|v2] [all|real|s<배수>|s<배수>v1][_aug|_nofriend|_long]
+조합의 뜻은 docs/설계노트.md에 있다.
 """
 import copy
 import json
@@ -109,8 +108,7 @@ def train_one(seed, X, y, win, mean, std, tr, aug=False):
 
 
 def train_mask(win, mix):
-    """mix에 맞는 공부용 조각. 합성 v2는 세트(목소리·문장) 단위로 고정 순서 앞에서부터 뽑아 1배 ⊂ 2배 ⊂ 4배가 되게 한다.
-    끝이 _nofriend면 지인 녹음만 공부용에서 뺀다(합성 양은 지인을 넣었을 때와 같게 둬서 지인 효과만 비교)."""
+    """mix에 맞는 공부용 조각을 고른다. 합성 v2는 세트 단위로 고정 순서 앞에서부터 뽑는다."""
     if mix.endswith("_nofriend"):
         return train_mask(win, mix.removesuffix("_nofriend")) & (win["origin"] != "friend").to_numpy()
     if mix.endswith("_long"):  # 합성 v2 문장 3개를 이어 붙인 긴 답변을 모두 더한다(실제 답변처럼 문장 경계가 조각 안에 들어가게)

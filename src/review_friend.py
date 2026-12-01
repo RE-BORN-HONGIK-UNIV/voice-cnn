@@ -85,12 +85,14 @@ class Handler(BaseHTTPRequestHandler):
     """페이지·목록·소리·그림을 주고, 저장 요청을 받는다(내 컴퓨터 안에서만)."""
 
     def send(self, body, ctype, code=200):
+        """응답 하나를 보낸다."""
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.end_headers()
         self.wfile.write(body)
 
     def do_GET(self):
+        """페이지·목록·소리·그림 요청에 답한다."""
         p = self.path.split("?")[0]
         man = pd.read_csv(MANIFEST)
         if p == "/":
@@ -105,6 +107,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send(b"not found", "text/plain", 404)
 
     def do_POST(self):
+        """판정을 저장한다."""
         try:
             save(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
             self.send(b"ok", "text/plain")
@@ -112,6 +115,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send(str(e).encode(), "text/plain", 400)
 
     def log_message(self, *args):
+        """요청 기록을 화면에 찍지 않는다."""
         pass
 
 

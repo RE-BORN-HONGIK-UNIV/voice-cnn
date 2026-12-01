@@ -1,8 +1,6 @@
-"""떨림 모델의 학습 재료를 골라 3초 조각으로 자르고 로그-멜 배열로 바꿔 data/tremor_v1.npz와 조각 목록 CSV로 저장한다.
-떨림 클립은 구간 표시 없이 모든 조각을 떨림으로 본다.
---codec을 붙이면 유튜브가 아닌 공부용 클립의 압축 흉내 판을 더한다. 자르기·저장(build)은 에너지 재료도 같이 쓴다.
-v2는 다시 듣기(labels/tremor_relisten.csv) 결과로 떨림을 고르고 구간을 쓰며, 지인 녹음을 모두 '아님'으로 더한다.
-합성 v2 떨림판이 Drive에 있으면 같은 목소리·문장의 재합성·보통·천천히·연장판과 한 세트로 공부용에 넣는다. 사용: python src/build_tremor_set.py v2 --codec
+"""떨림 학습 재료 만들기: 클립을 3초 조각 로그-멜 배열로 바꿔 data/tremor_<버전>.npz와 조각 목록 CSV로 저장한다.
+자르기·저장(build)은 에너지 재료도 같이 쓴다.
+사용: python src/build_tremor_set.py [v2] [--codec]
 """
 import json
 import random
@@ -63,8 +61,7 @@ def pick_clips():
 
 
 def with_relisten(clips):
-    """v2: 다시 듣기에서 떨림이 아니라고 한 실제 떨림 클립(긴장만·애매·제외)을 빼고 떨리는 구간을 붙인 뒤, 지인 녹음을 모두 '아님'으로 더한다.
-    떨림 새 시험지가 없으므로 v1 자리는 그대로 두고, 지인 시험지 녹음은 '아님'으로 시험지에 들어간다."""
+    """v2: 다시 듣기 결과로 떨림 클립을 고르고, 지인 녹음을 모두 "아님"으로 더한다."""
     r = pd.read_csv(ROOT / "labels" / "tremor_relisten.csv", encoding="utf-8-sig", dtype=str).fillna("").set_index("file")
     clips = clips[~clips["file"].isin(r.index[r["verdict"].isin(["긴장만", "애매", "제외"])])]
     # 배경음악이 깔린 떨림은 공부용에서만 뺀다('아님'에는 음악이 없어 "음악 = 떨림"을 배울 수 있음). 검증·시험지에는 남겨 음악에 속는지 본다
@@ -76,8 +73,7 @@ def with_relisten(clips):
 
 
 def youtube_tremor():
-    """손으로 고른 유튜브 떨림(수상 소감·은퇴 회견)을 사람 단위로 시험지(약 16개)·검증(약 10개)·공부용에 나눠 붙인다.
-    떨림 시험지가 6개뿐이라 새 사람으로 시험지부터 채운다. 같은 방송 소리의 '아님'(youtube_negatives)이 함께 들어가므로 배경 소음 클립도 쓴다."""
+    """손으로 고른 유튜브 떨림을 사람 단위로 시험지·검증·공부용에 나눠 붙인다."""
     d = pd.read_csv(ROOT / "labels" / "tremor_youtube.csv", encoding="utf-8-sig", dtype=str).fillna("")
     d = d[(d["verdict"] == "떨림") & ~d["note"].str.contains("기존데이터")]  # 기존 데이터와 같은 사람이면 자리를 맞출 수 없어 뺀다
     person = d["file"].str[5:16].replace({"K-YUIn3Ms3k": "GFQKD-5yhmU"})  # 이광수 영상 둘은 한 사람
@@ -95,8 +91,7 @@ def youtube_tremor():
 
 
 def youtube_negatives():
-    """유튜브 후보 중 다시 들어 '확실히 아님'으로 고른 조각(시상식·인터뷰의 떨리지 않는 말소리, 진행자 포함)을 '아님'으로 붙인다.
-    방송 소리 안에서도 떨림과 아님을 가르게 해서 "방송 녹음 = 떨림" 지름길을 막는다. 영상 단위로 공부용 1/2·검증 1/4·시험지 1/4."""
+    """다시 들어 떨림이 아닌 것으로 고른 유튜브 조각을 영상 단위로 나눠 "아님"으로 붙인다."""
     d = pd.read_csv(ROOT / "labels" / "tremor_youtube_neg.csv", encoding="utf-8-sig", dtype=str).fillna("")
     d = d[d["verdict"] == "확실히 아님"]
     vid = d["file"].str[5:16]

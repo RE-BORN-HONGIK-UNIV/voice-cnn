@@ -1,7 +1,6 @@
-"""연장 모델의 학습 재료를 골라 3초 조각으로 자르고 로그-멜 배열로 바꿔 data/prolongation_<버전>.npz와 조각 목록 CSV로 저장한다.
-v2는 확인을 통과한 지인 녹음을 더하고 지인 시험지를 새 시험지로 쓴다. 합성 v2가 Drive에 있으면 공부용에 함께 넣는다(얼마나 쓸지는 train.py가 고른다). 사용: python src/build_prolongation_set.py [v1|v2]
-공부용은 0.5초 간격으로 자르고, 검증용·시험지는 판별처럼 1초 간격으로 모든 조각을 자른다.
-정규화(평균·표준편차)는 학습 때 공부용에서 구하므로 여기서는 바닥값까지만 적용한 dB 값을 저장한다.
+"""연장 학습 재료 만들기: 클립을 3초 조각 로그-멜 배열로 바꿔 data/prolongation_<버전>.npz와 조각 목록 CSV로 저장한다.
+공부용은 0.5초, 검증용·시험지는 1초 간격으로 자른다. 정규화 값은 학습 때 공부용에서 구한다.
+사용: python src/build_prolongation_set.py [v1|v2]
 """
 import json
 import random
@@ -81,8 +80,7 @@ def friend_clips():
 
 
 def syn2_clips():
-    """합성 v2(연장·보통·천천히 세트)를 공부용으로 붙인다. 연장이 제대로 안 늘어난 세트는 셋 다 뺀다.
-    귀 확인(full_check·long_check)에서 연장 X면 빼고, 1.2초 넘게 늘어났어도 귀로 O면 남긴다."""
+    """합성 v2(연장·보통·천천히 세트)를 공부용으로 붙인다. 연장이 제대로 안 늘어난 세트는 셋 다 뺀다."""
     m = pd.read_csv(SYN2 / "manifest.csv", encoding="utf-8-sig")
     m["group"] = "syn2:" + m["voice_name"] + "__" + m["sentence_id"]
     ear = pd.concat([pd.read_csv(p, encoding="utf-8-sig", dtype=str) for p in SYN2.parent.glob("*_check/listen_review.csv")])
@@ -112,8 +110,7 @@ def positive_starts(row, all_starts, marks):
 
 
 def syn2_long(s2):
-    """같은 목소리의 합성 v2 세트 3개를 이어 붙인 긴 답변 목록: 보통·보통·보통(아님)과 보통·연장·보통(가운데만 연장).
-    실제 답변처럼 문장 경계와 연장이 3초 조각 어디에나 걸리게 하려는 것이다. 소리는 build에서 경로(|로 구분)를 이어 붙여 만든다."""
+    """같은 목소리의 합성 v2 문장 3개를 이어 붙인 긴 답변 목록을 만든다."""
     rows = []
     for voice, g in s2.groupby("voice_name"):
         sets = sorted(g["group"].unique())
@@ -155,8 +152,7 @@ def flush(mels, parts, out):
 
 
 def save_parts(parts, n, out, y):
-    """나눠 저장한 조각을 디스크 위 배열(memmap)로 이어 붙여 npz로 저장한다. 메모리에는 한 덩어리씩만 올라가고,
-    새 파일을 다 쓴 뒤에 바꿔 넣어서 저장 중에 멈춰도 원래 파일은 남는다."""
+    """나눠 저장한 조각을 한 덩어리씩 읽어 npz 하나로 저장한다."""
     tmp, new = out.with_name(out.name + "_all.npy"), out.with_name(out.name + "_new.npz")
     X = np.lib.format.open_memmap(tmp, mode="w+", dtype=np.float16, shape=(n, *np.load(parts[0], mmap_mode="r").shape[1:]))
     k = 0

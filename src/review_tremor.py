@@ -1,8 +1,6 @@
-"""실제 떨림 클립을 다시 듣고 판정하는 페이지를 내 컴퓨터에서 띄운다(python src/review_tremor.py → 브라우저가 열림).
-그림은 멜(위) + 음높이 곡선(아래)이고, 흰 점선은 컴퓨터가 추정한 떨림 구간이다. 판정과 구간은 누를 때마다 labels/tremor_relisten.csv에 저장한다.
-python src/review_tremor.py cand 는 유튜브 떨림 후보(find_tremor_youtube.py 결과)를 같은 화면으로 판정해 labels/tremor_youtube.csv에 저장한다.
-python src/review_tremor.py neg 는 유튜브 후보 중 '제외'한 조각을 다시 듣고 확실히 떨림이 아닌 것만 골라 labels/tremor_youtube_neg.csv에 저장한다
-(같은 방송 소리 안에서 떨림/아님을 가르게 해서 "방송 녹음 = 떨림" 지름길을 막는 '아님' 재료).
+"""떨림 클립을 다시 듣고 판정하는 페이지를 내 컴퓨터에서 띄운다.
+판정과 구간은 누를 때마다 labels/에 저장한다.
+사용: python src/review_tremor.py [cand|neg]  (cand = 유튜브 후보, neg = 떨림이 아닌 조각)
 """
 import json
 import sys
@@ -114,12 +112,14 @@ class Handler(BaseHTTPRequestHandler):
     """페이지·목록·소리·그림을 주고, 저장 요청을 받는다(내 컴퓨터 안에서만)."""
 
     def send(self, body, ctype, code=200):
+        """응답 하나를 보낸다."""
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.end_headers()
         self.wfile.write(body)
 
     def do_GET(self):
+        """페이지·목록·소리·그림 요청에 답한다."""
         p, c = self.path.split("?")[0], clips()
         idx = p.rsplit("/", 1)[-1]
         ok = idx.isdigit() and int(idx) < len(c)
@@ -142,6 +142,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send(b"not found", "text/plain", 404)
 
     def do_POST(self):
+        """판정을 저장한다."""
         try:
             save(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
             self.send(b"ok", "text/plain")
@@ -149,6 +150,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send(str(e).encode(), "text/plain", 400)
 
     def log_message(self, *args):
+        """요청 기록을 화면에 찍지 않는다."""
         pass
 
 
